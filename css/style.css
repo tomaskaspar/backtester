@@ -557,3 +557,7 @@ h3.sect { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 #drawPal .pc.on { box-shadow: 0 0 0 2px #fff; }
 #drawPal .pcustom { grid-column: span 8; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 3px; }
 #drawPal input[type=color] { width: 40px; height: 24px; padding: 0; border: 1px solid var(--line2); border-radius: 6px; background: none; cursor: pointer; }
+
+/* stahování dat ze serveru */
+#srvPill { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 3000; padding: 9px 16px; border-radius: 999px; background: rgba(25, 32, 43, 0.97); border: 1px solid rgba(59, 130, 246, 0.5); color: #cfe0ff; font-weight: 600; font-size: 13px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); backdrop-filter: blur(8px); pointer-events: none; }
+#srvPill.hidden { display: none; }

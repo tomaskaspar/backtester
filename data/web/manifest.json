@@ -1,0 +1,243 @@
+{
+ "updated": 1797285467,
+ "files": [
+  {
+   "sym": "ES",
+   "year": 2010,
+   "file": "ES_M1_2010.csv.gz",
+   "to": 1293825420,
+   "bytes": 150838
+  },
+  {
+   "sym": "ES",
+   "year": 2011,
+   "file": "ES_M1_2011.csv.gz",
+   "to": 1325279580,
+   "bytes": 1639232
+  },
+  {
+   "sym": "ES",
+   "year": 2012,
+   "file": "ES_M1_2012.csv.gz",
+   "to": 1356991080,
+   "bytes": 1359869
+  },
+  {
+   "sym": "ES",
+   "year": 2013,
+   "file": "ES_M1_2013.csv.gz",
+   "to": 1388523540,
+   "bytes": 1228855
+  },
+  {
+   "sym": "ES",
+   "year": 2014,
+   "file": "ES_M1_2014.csv.gz",
+   "to": 1420063080,
+   "bytes": 1311426
+  },
+  {
+   "sym": "ES",
+   "year": 2015,
+   "file": "ES_M1_2015.csv.gz",
+   "to": 1451599080,
+   "bytes": 1702367
+  },
+  {
+   "sym": "ES",
+   "year": 2016,
+   "file": "ES_M1_2016.csv.gz",
+   "to": 1483135080,
+   "bytes": 1680475
+  },
+  {
+   "sym": "ES",
+   "year": 2017,
+   "file": "ES_M1_2017.csv.gz",
+   "to": 1514584680,
+   "bytes": 1260989
+  },
+  {
+   "sym": "ES",
+   "year": 2018,
+   "file": "ES_M1_2018.csv.gz",
+   "to": 1546290780,
+   "bytes": 2171538
+  },
+  {
+   "sym": "ES",
+   "year": 2019,
+   "file": "ES_M1_2019.csv.gz",
+   "to": 1577826780,
+   "bytes": 1962247
+  },
+  {
+   "sym": "ES",
+   "year": 2020,
+   "file": "ES_M1_2020.csv.gz",
+   "to": 1609449180,
+   "bytes": 3314394
+  },
+  {
+   "sym": "ES",
+   "year": 2021,
+   "file": "ES_M1_2021.csv.gz",
+   "to": 1640985180,
+   "bytes": 3089544
+  },
+  {
+   "sym": "ES",
+   "year": 2022,
+   "file": "ES_M1_2022.csv.gz",
+   "to": 1672434720,
+   "bytes": 3629879
+  },
+  {
+   "sym": "ES",
+   "year": 2023,
+   "file": "ES_M1_2023.csv.gz",
+   "to": 1703884320,
+   "bytes": 3030855
+  },
+  {
+   "sym": "ES",
+   "year": 2024,
+   "file": "ES_M1_2024.csv.gz",
+   "to": 1735679520,
+   "bytes": 3524049
+  },
+  {
+   "sym": "ES",
+   "year": 2025,
+   "file": "ES_M1_2025.csv.gz",
+   "to": 1767215520,
+   "bytes": 3602077
+  },
+  {
+   "sym": "ES",
+   "year": 2026,
+   "file": "ES_M1_2026.csv.gz",
+   "to": 1797284700,
+   "bytes": 3460410
+  },
+  {
+   "sym": "NQ",
+   "year": 2010,
+   "file": "NQ_M1_2010.csv.gz",
+   "to": 1293825540,
+   "bytes": 239058
+  },
+  {
+   "sym": "NQ",
+   "year": 2011,
+   "file": "NQ_M1_2011.csv.gz",
+   "to": 1325279640,
+   "bytes": 2257603
+  },
+  {
+   "sym": "NQ",
+   "year": 2012,
+   "file": "NQ_M1_2012.csv.gz",
+   "to": 1356991080,
+   "bytes": 2138110
+  },
+  {
+   "sym": "NQ",
+   "year": 2013,
+   "file": "NQ_M1_2013.csv.gz",
+   "to": 1388523480,
+   "bytes": 1979442
+  },
+  {
+   "sym": "NQ",
+   "year": 2014,
+   "file": "NQ_M1_2014.csv.gz",
+   "to": 1420063140,
+   "bytes": 2212431
+  },
+  {
+   "sym": "NQ",
+   "year": 2015,
+   "file": "NQ_M1_2015.csv.gz",
+   "to": 1451599080,
+   "bytes": 2753956
+  },
+  {
+   "sym": "NQ",
+   "year": 2016,
+   "file": "NQ_M1_2016.csv.gz",
+   "to": 1483135080,
+   "bytes": 2805183
+  },
+  {
+   "sym": "NQ",
+   "year": 2017,
+   "file": "NQ_M1_2017.csv.gz",
+   "to": 1514584680,
+   "bytes": 2629123
+  },
+  {
+   "sym": "NQ",
+   "year": 2018,
+   "file": "NQ_M1_2018.csv.gz",
+   "to": 1546290780,
+   "bytes": 3305533
+  },
+  {
+   "sym": "NQ",
+   "year": 2019,
+   "file": "NQ_M1_2019.csv.gz",
+   "to": 1577826780,
+   "bytes": 3440072
+  },
+  {
+   "sym": "NQ",
+   "year": 2020,
+   "file": "NQ_M1_2020.csv.gz",
+   "to": 1609449180,
+   "bytes": 4546571
+  },
+  {
+   "sym": "NQ",
+   "year": 2021,
+   "file": "NQ_M1_2021.csv.gz",
+   "to": 1640985180,
+   "bytes": 4577042
+  },
+  {
+   "sym": "NQ",
+   "year": 2022,
+   "file": "NQ_M1_2022.csv.gz",
+   "to": 1672434720,
+   "bytes": 4786541
+  },
+  {
+   "sym": "NQ",
+   "year": 2023,
+   "file": "NQ_M1_2023.csv.gz",
+   "to": 1703884320,
+   "bytes": 3988036
+  },
+  {
+   "sym": "NQ",
+   "year": 2024,
+   "file": "NQ_M1_2024.csv.gz",
+   "to": 1735679520,
+   "bytes": 4607878
+  },
+  {
+   "sym": "NQ",
+   "year": 2025,
+   "file": "NQ_M1_2025.csv.gz",
+   "to": 1767215520,
+   "bytes": 4752717
+  },
+  {
+   "sym": "NQ",
+   "year": 2026,
+   "file": "NQ_M1_2026.csv.gz",
+   "to": 1797284700,
+   "bytes": 4659755
+  }
+ ]
+}

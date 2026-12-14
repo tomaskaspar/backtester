@@ -1,4 +1,4 @@
-# svíčky se do repa nenahrávají (velké, cizí data) – na každém PC se stáhnou / načtou ze složky data
+# surová CSV se do repa nenahrávají; pro web jsou zkomprimovaná v data/web (tools/priprav_data_web.py)
 data/*.csv
 data/*.zip
 .claude/

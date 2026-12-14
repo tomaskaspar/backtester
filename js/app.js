@@ -28,6 +28,8 @@ const App = {
     // poslední session se načte na pozadí, jako první se ukáže přehled
     if (sess) { try { await this.openSession(sess); } catch (e) { console.error(e); } }
     this.showDash('overview');
+    // svíčky z webu: na novém PC se stáhnou samy, jinak se jen doplní nové
+    setTimeout(() => this.syncServerData(false), 1500);
   },
 
   /* ---------- session úložiště ---------- */
@@ -1139,7 +1141,8 @@ const App = {
           <button class="btn" data-act="demo">Vygenerovat demo data</button>
         </div>
         <div class="import">
-          <label class="btn primary file" title="Vyber složku C:\\fxreplay\\data – načtou se všechny roční soubory NQ_M1_2010.csv … ES_M1_2026.csv (z „Stahnout dlouha data.bat“), každý trh do jedné sady dat">📁 Načíst celou složku data (NQ + ES, všechny roky)…<input type="file" id="imFolder" webkitdirectory multiple hidden></label>
+          <button class="btn primary" data-act="srvdata" title="Stáhne z webu svíčky NQ a ES, které na tomto počítači chybí nebo jsou zastaralé">☁ Stáhnout / aktualizovat data z webu</button>
+          <label class="btn file" title="Vyber složku C:\\fxreplay\\data – načtou se všechny roční soubory NQ_M1_2010.csv … ES_M1_2026.csv (z „Stahnout dlouha data.bat“), každý trh do jedné sady dat">📁 Načíst celou složku data (NQ + ES, všechny roky)…<input type="file" id="imFolder" webkitdirectory multiple hidden></label>
         </div>
         <div id="imStatus" class="muted"></div>
         <p class="hint">Podporované formáty: MT4/MT5 export, HistData.com, Dukascopy, TradingView export, NinjaTrader, obecné CSV s hlavičkou open/high/low/close.
@@ -1261,9 +1264,9 @@ const App = {
    * Existující sada stejného trhu z ročních souborů se doplní (stejné id). Demo (syntetická) data
    * stejného trhu se smažou a jejich session se přepojí na skutečná data.
    */
-  async importFolder(files) {
-    const st = $('imStatus');
-    const tick = msg => { st.textContent = msg; return new Promise(r => setTimeout(r, 15)); };
+  async importFolder(files, opts = {}) {
+    const st = $('imStatus') || { set textContent(v) {}, set innerHTML(v) {} };
+    const tick = msg => { st.textContent = msg; if (opts.status) opts.status(msg); return new Promise(r => setTimeout(r, 15)); };
     try {
       const groups = {};
       for (const f of files) {
@@ -1299,14 +1302,70 @@ const App = {
           for (const s of sessions) if (s.datasetId === d.id) s.datasetId = meta.id;
         }
         report.push(`${sym}: ${meta.n.toLocaleString('cs-CZ')} barů, ${Util.fmtDate(meta.from, false)} → ${Util.fmtDate(meta.to, false)}`);
-        if (this.ds && this.ds.meta.id === meta.id) this.ds = Data.build(meta, bars);
+        if (this.ds && this.ds.meta.id === meta.id) {
+          // otevřená session běží dál na rozšířených datech (index svíčky podle času)
+          const t = this.s ? this.now() : null;
+          this.ds = Data.build(meta, bars);
+          if (this.s && this.s.datasetId === meta.id) {
+            this.s.cur = Math.max(0, Math.min(this.ds.n - 1, Data.lowerBound(this.ds.t, t)));
+            this.tfd = Data.getTF(this.ds, this.s.tf);
+            this.refresh();
+          }
+        }
       }
       this.saveSessions(sessions);
       if (this.s) { const cur = sessions.find(s => s.id === this.s.id); if (cur && cur.datasetId !== this.s.datasetId) { this.ds = null; await this.openSession(cur); } }
       this.toast('Načteno – ' + report.join(' · '), 'good');
+      if (opts.auto) { if (!this.dashHidden()) this.renderDash(); return true; }
       await this.showSessions();
       $('imStatus').textContent = '✓ ' + report.join(' · ');
-    } catch (e) { console.error(e); st.innerHTML = `<span class="neg">Chyba: ${esc(e.message)}</span>`; }
+      return true;
+    } catch (e) { console.error(e); st.innerHTML = `<span class="neg">Chyba: ${esc(e.message)}</span>`; if (opts.auto) throw e; }
+  },
+
+  /* ---------- data z webu (data/web/manifest.json na GitHub Pages) ---------- */
+  /** Stáhne svíčky, které tomuto počítači chybí nebo jsou novější na serveru. Funguje jen přes http(s). */
+  async syncServerData(manual) {
+    if (!/^https?:/.test(location.protocol) || this._srvBusy) {
+      if (manual) this.toast('Stažení ze serveru funguje jen ve webové verzi aplikace', 'bad');
+      return;
+    }
+    this._srvBusy = true;
+    const pill = $('srvPill') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'srvPill' }));
+    const show = msg => { pill.textContent = '⬇ ' + msg; pill.classList.remove('hidden'); };
+    try {
+      const r = await fetch('data/web/manifest.json', { cache: 'no-cache' });
+      if (!r.ok) { if (manual) this.toast('Na serveru nejsou žádná data (data/web/manifest.json)', 'bad'); return; }
+      const man = await r.json();
+      const metas = await DB.listMeta();
+      const need = [];
+      for (const sym of [...new Set(man.files.map(f => f.sym))]) {
+        if (!getInstrument(sym)) continue;
+        const local = metas.find(m => m.src === 'histdata' && (m.instrument || m.symbol) === sym);
+        const fl = man.files.filter(f => f.sym === sym && (!local || f.to > local.to + 60));
+        need.push(...fl);
+      }
+      if (!need.length) { if (manual) this.toast('Data jsou aktuální', 'good'); return; }
+      const mb = need.reduce((a, f) => a + (f.bytes || 0), 0) / 1e6;
+      show(`Stahuji data ze serveru (${need.length} souborů, ${mb.toFixed(0)} MB)…`);
+      let n = 0;
+      const files = need.map(f => ({
+        name: f.file.replace(/\.gz$/, ''),
+        text: async () => {
+          show(`Stahuji ${f.sym} ${f.year} (${++n}/${need.length})…`);
+          const res = await fetch('data/web/' + f.file, { cache: 'no-cache' });
+          if (!res.ok) throw new Error(`${f.file}: HTTP ${res.status}`);
+          const buf = new Uint8Array(await res.arrayBuffer());
+          if (buf[0] === 0x1f && buf[1] === 0x8b) return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+          return new TextDecoder().decode(buf);
+        },
+      }));
+      await this.importFolder(files, { auto: true, status: m => { if (!/^.+: načítám/.test(m)) show(m); } });
+    } catch (e) {
+      console.error(e); this.toast('Stažení dat ze serveru selhalo: ' + e.message, 'bad');
+    } finally {
+      this._srvBusy = false; pill.classList.add('hidden');
+    }
   },
 
   /** Přidá nová data do existující datové sady (stejné id → session dál fungují). */
@@ -1374,6 +1433,7 @@ const App = {
       }
       case 'create': this.createSession(); break;
       case 'demo': this.makeDemo($('imInst').value); break;
+      case 'srvdata': this.hideModal(); this.syncServerData(true); break;
       case 'demoInst': this.makeDemo(this.nf.inst); break;
       case 'nfInst': this.nf.inst = id; this.renderNewForm(); break;
       case 'nfBal': this.nf.bal = +id; this.nf.custom = false; this.renderNewForm(); break;
