@@ -98,6 +98,8 @@ const App = {
     const meta = this.metaFor(s, metas);
     if (!meta) throw new Error(`Na tomto počítači chybí data ${s.symbol}. Načti je přes 🗂 Data → 📁 Načíst celou složku data.`);
     s.datasetId = meta.id;
+    const newTo = !(s.dataTo >= meta.to);
+    if (newTo) s.dataTo = meta.to; // konec dat – pro průběh session i na PC bez dat
     if (!this.ds || this.ds.meta.id !== meta.id) {
       const bars = await DB.getBars(meta.id);
       this.ds = Data.build(meta, bars);
@@ -122,6 +124,7 @@ const App = {
     this.hideModal();
     this.hideDash();
     this._savedSig = this.sessSig(s);
+    if (newTo) { this._savedSig = null; this.scheduleSave(); }
   },
 
   buildTfButtons() {

@@ -40,7 +40,7 @@ Object.assign(App, {
   sessEnd(s) {
     if (s.endTime) return s.endTime;
     const m = this.metaFor(s);
-    return m ? m.to : (s.curTime || 0);
+    return m ? Math.max(m.to, s.dataTo || 0) : (s.dataTo || 0);
   },
   sessProgress(s) {
     const a = s.startTime || s.curTime || 0, b = this.sessEnd(s), c = s.curTime || a;
