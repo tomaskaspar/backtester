@@ -19,6 +19,7 @@ const App = {
     }
     this.chart = new Chart($('chartWrap'), this);
     this.initSplit();
+    this.initFavs();
     this.bindUI();
     this.bindDash();
     this.startTimeTracking();
@@ -796,7 +797,79 @@ const App = {
     if (this.isPosTool(d)) this.loadFromPosTool(d);
     this.chart.requestRender(); this.scheduleSave();
   },
-  onToolChanged(t) { for (const b of document.querySelectorAll('#tools [data-tool]')) b.classList.toggle('active', b.dataset.tool === t); if (this.chart) this.chart.requestRender(); },
+  onToolChanged(t) { for (const b of document.querySelectorAll('#tools [data-tool], #favBtns [data-tool]')) b.classList.toggle('active', b.dataset.tool === t); if (this.chart) this.chart.requestRender(); },
+
+  /* ---------- oblíbené nástroje (plovoucí lišta na grafu) ---------- */
+  initFavs() {
+    try { this.favs = JSON.parse(localStorage.getItem('fxr.favs')) || []; } catch (e) { this.favs = []; }
+    this.favHidden = localStorage.getItem('fxr.favHidden') === '1';
+    $('tools').addEventListener('contextmenu', e => {
+      const b = e.target.closest('[data-tool]'); if (!b) return;
+      e.preventDefault(); this.toggleFav(b.dataset.tool);
+    });
+    $('favBtns').onclick = e => { const b = e.target.closest('[data-tool]'); if (b) this.chart.setTool(this.chart.tool === b.dataset.tool && b.dataset.tool !== 'cursor' ? 'cursor' : b.dataset.tool); };
+    $('favBtns').addEventListener('contextmenu', e => { e.preventDefault(); const b = e.target.closest('[data-tool]'); if (b) this.toggleFav(b.dataset.tool); });
+    const bar = $('favBar');
+    bar.querySelector('.fgrip').addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const r = bar.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      bar.classList.add('drag');
+      const mv = ev => this.placeFavBar(ev.clientX - dx, ev.clientY - dy);
+      const up = () => {
+        bar.classList.remove('drag');
+        window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
+        localStorage.setItem('fxr.favPos', JSON.stringify(this.favPos));
+      };
+      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+    });
+    new ResizeObserver(() => { if (this.favPos) this.placeFavBar(); }).observe($('chartArea'));
+    try { this.favPos = JSON.parse(localStorage.getItem('fxr.favPos')); } catch (e) { this.favPos = null; }
+    this.renderFavs();
+  },
+  toolButtons() { return [...document.querySelectorAll('#tools [data-tool]')]; },
+  favItems() {
+    const items = this.toolButtons().map(b => {
+      const t = b.dataset.tool, on = this.favs.includes(t);
+      return [on ? '★' : '☆', b.title.replace(/\s*\(.*\)\s*$/, ''), '', () => { this.toggleFav(t); const r = $('btnFavs').getBoundingClientRect(); setTimeout(() => this.showMenu(this.favItems(), r.right + 6, r.top), 0); }, on];
+    });
+    items.push('-', ['👁', this.favHidden ? 'Zobrazit lištu na grafu' : 'Skrýt lištu na grafu', '', () => { this.favHidden = !this.favHidden; localStorage.setItem('fxr.favHidden', this.favHidden ? '1' : ''); this.renderFavs(); }, false, !this.favs.length]);
+    items.push(['⟲', 'Vrátit lištu do rohu', '', () => { this.favPos = null; localStorage.removeItem('fxr.favPos'); this.renderFavs(); }, false, !this.favs.length]);
+    return items;
+  },
+  toggleFav(t) {
+    const i = this.favs.indexOf(t);
+    if (i >= 0) this.favs.splice(i, 1);
+    else { const order = this.toolButtons().map(b => b.dataset.tool); this.favs.push(t); this.favs.sort((a, b) => order.indexOf(a) - order.indexOf(b)); }
+    localStorage.setItem('fxr.favs', JSON.stringify(this.favs));
+    if (i < 0) this.favHidden = false, localStorage.removeItem('fxr.favHidden');
+    this.renderFavs();
+  },
+  renderFavs() {
+    const btns = this.toolButtons();
+    for (const b of btns) b.classList.toggle('fav', this.favs.includes(b.dataset.tool));
+    $('btnFavs').classList.toggle('active', this.favs.length > 0);
+    $('btnFavs').textContent = this.favs.length ? '★' : '☆';
+    $('favBtns').innerHTML = this.favs.map(t => {
+      const b = btns.find(x => x.dataset.tool === t); if (!b) return '';
+      return `<button data-tool="${t}" class="${b.className.replace(/\b(active|fav)\b/g, '')}${this.chart && this.chart.tool === t ? ' active' : ''}" title="${esc(b.title)} · pravý klik = odebrat z oblíbených">${b.innerHTML}</button>`;
+    }).join('');
+    $('favBar').classList.toggle('hidden', !this.favs.length || this.favHidden);
+    this.placeFavBar();
+  },
+  /** Umístění lišty v grafu (x, y v px okna); bez argumentů jen udrží uloženou pozici v mezích. */
+  placeFavBar(cx, cy) {
+    const bar = $('favBar'), area = $('chartArea').getBoundingClientRect();
+    if (bar.classList.contains('hidden')) return;
+    let x, y;
+    if (cx != null) { x = cx - area.left; y = cy - area.top; }
+    else if (this.favPos) { x = this.favPos.x * area.width; y = this.favPos.y * area.height; }
+    else { x = 12; y = 34; }
+    x = Math.max(4, Math.min(area.width - bar.offsetWidth - 4, x));
+    y = Math.max(4, Math.min(area.height - bar.offsetHeight - 4, y));
+    bar.style.left = x + 'px'; bar.style.top = y + 'px';
+    if (cx != null) this.favPos = { x: x / area.width, y: y / area.height };
+  },
   onAutoChanged() { $('btnAutoScale').classList.toggle('active', this.chart.auto); },
 
   /* ---------- horní lišta, účet ---------- */
@@ -1330,6 +1403,7 @@ const App = {
       else if (b.id === 'btnClearDrawings') { if (this.s && this.s.drawings.length && confirm('Smazat všechny kresby?')) { this.s.drawings = []; this.chart.selected = null; this.onDrawingsChanged(); } }
       else if (b.id === 'btnAutoScale') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
       else if (b.id === 'btnResetView') this.chart.resetView();
+      else if (b.id === 'btnFavs') { const r = b.getBoundingClientRect(); setTimeout(() => this.showMenu(this.favItems(), r.right + 6, r.top), 0); }
       else if (b.id === 'btnSplit') { const r = b.getBoundingClientRect(); setTimeout(() => this.showMenu(this.splitItems(), r.right + 6, r.top), 0); }
     };
 
