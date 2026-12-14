@@ -8,6 +8,13 @@ const COL = {
 const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_COL = ['#9e9e9e', '#ef5350', '#ff9800', '#4caf50', '#26a69a', '#2196f3', '#9e9e9e'];
 const DRAW_COL = { hline: '#f0b90b', trend: '#2962ff', ray: '#2962ff', rect: '#7e57c2', fib: '#9e9e9e' };
+const DASH = { solid: [], dashed: [8, 5], dotted: [2, 4] };
+/** Barva s průhledností (#rrggbb → rgba). */
+function hexA(hex, a) { const n = parseInt(String(hex).slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+/** Čitelná barva textu na daném pozadí. */
+function inkOn(hex) { const n = parseInt(String(hex).slice(1, 7), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255; return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#000' : '#fff'; }
+/** Čistě vodorovná kresba (horizontála, nebo trend/paprsek se stejnou cenou obou bodů). */
+function isHoriz(d) { return d.type === 'hline' || ((d.type === 'trend' || d.type === 'ray') && d.p[1] && d.p[0].price === d.p[1].price); }
 
 function niceStep(raw) {
   const e = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -227,7 +234,7 @@ class Chart {
     c.textAlign = 'center';
     for (const [i, x] of timeTicks) if (x > 20 && x < pw - 20) c.fillText(this.fmtTick(i, stepBars), x, ph + 13);
 
-    for (const d of (this.app.s ? this.app.s.drawings : [])) if (d.type === 'hline') this.axisTag(this.yOf(d.p[0].price), this.fp(d.p[0].price), DRAW_COL.hline, '#000');
+    for (const d of (this.app.s ? this.app.s.drawings : [])) if (isHoriz(d)) { const col = d.color || DRAW_COL[d.type]; this.axisTag(this.yOf(d.p[0].price), this.fp(d.p[0].price), col, inkOn(col)); }
     for (const L of lines) this.axisTag(this.yOf(L.price), this.fp(L.price), L.color, '#fff', L.faint);
     this.axisTag(ly, this.fp(last.c), lastCol, '#fff');
     if (m && m.y < ph && m.x < W) this.axisTag(crossY, this.fp(this.priceAt(crossY)), snapping && crossIdx !== null ? '#7a5c00' : COL.tag, '#fff');
@@ -246,6 +253,7 @@ class Chart {
       c.fillStyle = '#fff'; c.textAlign = 'center'; c.fillText(txt, linkX, ph + 13);
     }
     this.drawLegend(c, crossIdx);
+    if (this.app.syncDrawBar) this.app.syncDrawBar(this.selected);
   }
   /** Split: druhý graf má stejnou šířku svíček a posun. */
   syncPeer() {
@@ -323,7 +331,9 @@ class Chart {
       const pts = d.p.map(q => ({ x: this.xOf(this.timeToIdx(q.t)), y: this.yOf(q.price) }));
       const col = d.color || DRAW_COL[d.type];
       const sel = d === this.selected;
-      c.strokeStyle = col; c.lineWidth = sel ? 2 : 1.5;
+      const lw = d.width || 1.5;
+      c.strokeStyle = col; c.lineWidth = sel ? lw + 0.5 : lw;
+      c.setLineDash(DASH[d.style] || []);
       c.beginPath();
       switch (d.type) {
         case 'hline': c.moveTo(0, pts[0].y); c.lineTo(pw, pts[0].y); c.stroke(); break;
@@ -334,11 +344,11 @@ class Chart {
         case 'rect': {
           const x = Math.min(pts[0].x, pts[1].x), y = Math.min(pts[0].y, pts[1].y);
           const w = Math.abs(pts[1].x - pts[0].x), h = Math.abs(pts[1].y - pts[0].y);
-          c.fillStyle = 'rgba(126,87,194,0.18)'; c.fillRect(x, y, w, h); c.strokeRect(x, y, w, h); break;
+          c.fillStyle = hexA(col, 0.18); c.fillRect(x, y, w, h); c.strokeRect(x, y, w, h); break;
         }
         case 'fib': {
           const x0 = Math.min(pts[0].x, pts[1].x), x1 = Math.max(pts[0].x, pts[1].x);
-          c.lineWidth = 1;
+          c.lineWidth = d.width || 1;
           FIB.forEach((lv, j) => {
             const pr = d.p[1].price + (d.p[0].price - d.p[1].price) * lv, y = Math.round(this.yOf(pr)) + 0.5;
             c.strokeStyle = FIB_COL[j]; c.beginPath(); c.moveTo(x0, y); c.lineTo(x1, y); c.stroke();
@@ -349,6 +359,7 @@ class Chart {
           break;
         }
       }
+      c.setLineDash([]);
       if (this.isPos(d)) {
         const g = this.posGeom(d), w = Math.max(1, g.R - g.L);
         c.fillStyle = 'rgba(38,166,154,0.22)'; c.fillRect(g.L, Math.min(g.yE, g.yT), w, Math.abs(g.yT - g.yE));

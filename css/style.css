@@ -536,3 +536,24 @@ h3.sect { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 #tools button[data-tool]:hover::after { content: '☆'; position: absolute; right: 0; top: -1px; width: 13px; height: 13px; font-size: 10px; line-height: 13px; color: #c3cad6; }
 #tools button.fav[data-tool]::after, #tools button.fav[data-tool]:hover::after { content: '★'; position: absolute; right: 0; top: -1px; width: 13px; height: 13px; font-size: 10px; line-height: 13px; color: #f0b90b; }
 #btnFavs { color: #f0b90b !important; font-size: 17px !important; }
+
+/* lišta vlastností vybrané kresby */
+#chartArea > #drawBar { flex: none; }
+#drawBar { position: absolute; z-index: 21; top: 34px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px; background: rgba(17, 21, 29, 0.96); border: 1px solid var(--line2); border-radius: 11px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); backdrop-filter: blur(8px); user-select: none; }
+#drawBar.hidden { display: none; }
+#drawBar .dsep { width: 1px; height: 20px; background: var(--line2); margin: 0 4px; }
+#drawBar button { height: 30px; min-width: 30px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; transition: background var(--ease), color var(--ease); }
+#drawBar button:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+#drawBar button.on { background: rgba(59, 130, 246, 0.2); color: #9fc0ff; box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.45); }
+#drawBar .sw { width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25); }
+#drawBar .wl { display: block; width: 18px; background: currentColor; border-radius: 2px; }
+#drawBar .sl { display: block; width: 20px; border-top: 2px solid currentColor; }
+#drawBar .lbl { color: var(--muted); font-size: 11px; padding: 0 4px 0 2px; }
+#drawBar input[type=number] { width: 104px; padding: 4px 7px; font-variant-numeric: tabular-nums; }
+#drawBar .del:hover { color: #ff8a8d; background: rgba(239, 83, 80, 0.14); }
+#drawPal { position: absolute; top: 40px; left: 4px; display: grid; grid-template-columns: repeat(8, 22px); gap: 5px; padding: 9px; background: rgba(17, 21, 29, 0.98); border: 1px solid var(--line2); border-radius: 11px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5); }
+#drawPal.hidden { display: none; }
+#drawPal .pc { width: 22px; height: 22px; border-radius: 6px; cursor: pointer; border: 0; padding: 0; min-width: 0; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15); }
+#drawPal .pc.on { box-shadow: 0 0 0 2px #fff; }
+#drawPal .pcustom { grid-column: span 8; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 3px; }
+#drawPal input[type=color] { width: 40px; height: 24px; padding: 0; border: 1px solid var(--line2); border-radius: 6px; background: none; cursor: pointer; }

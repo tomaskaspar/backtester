@@ -799,6 +799,69 @@ const App = {
   },
   onToolChanged(t) { for (const b of document.querySelectorAll('#tools [data-tool], #favBtns [data-tool]')) b.classList.toggle('active', b.dataset.tool === t); if (this.chart) this.chart.requestRender(); },
 
+  /* ---------- lišta vlastností vybrané kresby (barva, šířka, styl, cena) ---------- */
+  DRAW_PAL: ['#f0b90b', '#ff9800', '#ef5350', '#e91e63', '#ab47bc', '#7e57c2', '#2962ff', '#2196f3',
+    '#00bcd4', '#26a69a', '#4caf50', '#8bc34a', '#ffffff', '#b2b5be', '#787b86', '#000000'],
+  syncDrawBar(d) {
+    const bar = $('drawBar');
+    if (d && this.chart.isPos(d)) d = null;
+    if (d && this.s && !this.s.drawings.includes(d)) d = null;
+    if (d !== this._dbD) { this._dbD = d; this.renderDrawBar(); return; }
+    // živá aktualizace ceny při tažení
+    const inp = $('dbPrice');
+    if (d && inp && document.activeElement !== inp) {
+      const v = d.p[0].price.toFixed(this.digits());
+      if (inp.value !== v) inp.value = v;
+    }
+    if (d && !!inp !== isHoriz(d)) this.renderDrawBar();
+  },
+  renderDrawBar() {
+    const d = this._dbD, bar = $('drawBar');
+    if (!d) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
+    const col = d.color || DRAW_COL[d.type], w = d.width || (d.type === 'fib' ? 1 : 1.5), st = d.style || 'solid';
+    const names = { hline: 'Horizontála', trend: 'Trendová čára', ray: 'Paprsek', rect: 'Obdélník', fib: 'Fibonacci' };
+    let h = `<span class="lbl">${names[d.type] || ''}</span>`;
+    if (d.type !== 'fib') h += `<button data-db="pal" title="Barva"><span class="sw" style="background:${col}"></span></button>`;
+    h += '<div class="dsep"></div>' + [1, 2, 3, 4].map(n => `<button data-db="w" data-v="${n}" class="${Math.round(w) === n ? 'on' : ''}" title="Tloušťka ${n} px"><span class="wl" style="height:${n}px"></span></button>`).join('');
+    h += '<div class="dsep"></div>' + [['solid', 'Plná'], ['dashed', 'Čárkovaná'], ['dotted', 'Tečkovaná']].map(([k, t]) => `<button data-db="st" data-v="${k}" class="${st === k ? 'on' : ''}" title="${t}"><span class="sl" style="border-top-style:${k}"></span></button>`).join('');
+    if (isHoriz(d)) {
+      const tick = (this.s && this.s.settings.tick) || Math.pow(10, -this.digits());
+      h += `<div class="dsep"></div><span class="lbl">Cena</span><input type="number" id="dbPrice" step="${tick}" value="${d.p[0].price.toFixed(this.digits())}" title="Cenová hladina – napiš a potvrď Enterem">`;
+      h += `<button data-db="now" title="Přesunout na aktuální cenu">⌖</button>`;
+    }
+    h += `<div class="dsep"></div><button data-db="del" class="del" title="Smazat kresbu (Del)">🗑</button>`;
+    h += `<div id="drawPal" class="hidden">${this.DRAW_PAL.map(c => `<button class="pc${c === col ? ' on' : ''}" data-db="col" data-v="${c}" style="background:${c}" title="${c}"></button>`).join('')}
+      <label class="pcustom">Vlastní <input type="color" id="dbColor" value="${col}"></label></div>`;
+    bar.innerHTML = h;
+    bar.classList.remove('hidden');
+    if (!bar._bound) {
+      bar._bound = true;
+      bar.addEventListener('mousedown', e => e.stopPropagation());
+      bar.onclick = e => {
+        const b = e.target.closest('[data-db]'), d = this._dbD; if (!b || !d) return;
+        const v = b.dataset.v;
+        switch (b.dataset.db) {
+          case 'pal': $('drawPal').classList.toggle('hidden'); return;
+          case 'col': d.color = v; break;
+          case 'w': d.width = +v; break;
+          case 'st': d.style = v; break;
+          case 'now': this.setDrawPrice(d, this.bid()); break;
+          case 'del': this.chart.deleteSelected(); return;
+        }
+        this.renderDrawBar(); this.onDrawingsChanged();
+      };
+      bar.addEventListener('input', e => { if (e.target.id === 'dbColor' && this._dbD) { this._dbD.color = e.target.value; const sw = bar.querySelector('.sw'); if (sw) sw.style.background = e.target.value; this.onDrawingsChanged(); } });
+      bar.addEventListener('change', e => { if (e.target.id === 'dbPrice' && this._dbD) { const v = parseFloat(e.target.value); if (isFinite(v)) this.setDrawPrice(this._dbD, v); } });
+      bar.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter' && e.target.id === 'dbPrice') e.target.blur(); });
+    }
+  },
+  setDrawPrice(d, v) {
+    v = this.rp(v);
+    d.p[0].price = v; if (d.p[1]) d.p[1].price = v;
+    const inp = $('dbPrice'); if (inp) inp.value = v.toFixed(this.digits());
+    this.onDrawingsChanged();
+  },
+
   /* ---------- oblíbené nástroje (plovoucí lišta na grafu) ---------- */
   initFavs() {
     try { this.favs = JSON.parse(localStorage.getItem('fxr.favs')) || []; } catch (e) { this.favs = []; }
