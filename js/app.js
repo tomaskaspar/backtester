@@ -99,7 +99,9 @@ const App = {
     this.stop();
     const metas = await DB.listMeta();
     const meta = this.metaFor(s, metas);
-    if (!meta) throw new Error(`Na tomto počítači chybí data ${s.symbol}. Načti je přes 🗂 Data → 📁 Načíst celou složku data.`);
+    if (!meta) throw new Error(this.isWeb()
+      ? (this._srvBusy ? `Data ${s.symbol} se právě stahují z webu – počkej chvilku a zkus to znovu.` : `Na tomto počítači chybí data ${s.symbol}. Klikni na 🗂 Data → ☁ Zkontrolovat nová data z webu.`)
+      : `Na tomto počítači chybí data ${s.symbol}. Načti je přes 🗂 Data → 📁 Načíst celou složku data.`);
     s.datasetId = meta.id;
     const newTo = !(s.dataTo >= meta.to);
     if (newTo) s.dataTo = meta.to; // konec dat – pro průběh session i na PC bez dat
@@ -1123,8 +1125,9 @@ const App = {
         <div class="acts"><button class="btn primary" data-act="open" data-id="${s.id}">Otevřít</button><button class="btn" data-act="dupSession" data-id="${s.id}" title="Duplikovat">⧉</button><button class="btn danger" data-act="delSession" data-id="${s.id}" title="Smazat">✕</button></div></div>`;
     }).join('') : '<p class="muted">Zatím žádná session. Vytvoř novou vpravo.</p>';
     const dataHtml = metas.length ? metas.map(m => `<div class="item"><div><b>${esc(m.symbol)}</b> <span class="badge">${Util.tfName(m.baseSec)}</span><small>${esc(m.name)} · ${Util.fmtDate(m.from, false)} → ${Util.fmtDate(m.to, false)} · ${m.n.toLocaleString('cs-CZ')} barů</small></div>
-        <div class="acts"><label class="btn" title="Přidat nová data ze CSV (např. po novém stažení) – session pokračují">⟳ Aktualizovat<input type="file" class="upFile" data-id="${m.id}" accept=".csv,.txt" multiple hidden></label><button class="btn danger" data-act="delData" data-id="${m.id}" title="Smazat data">✕</button></div></div>`).join('') : '<p class="muted">Žádná data. Importuj CSV nebo vygeneruj demo.</p>';
+        <div class="acts">${this.isWeb() ? '' : `<label class="btn" title="Přidat nová data ze CSV (např. po novém stažení) – session pokračují">⟳ Aktualizovat<input type="file" class="upFile" data-id="${m.id}" accept=".csv,.txt" multiple hidden></label>`}<button class="btn danger" data-act="delData" data-id="${m.id}" title="Smazat data">✕</button></div></div>`).join('') : (this.isWeb() ? `<p class="muted">${this._srvBusy ? 'Data se právě stahují z webu…' : 'Zatím žádná data – stáhnou se z webu.'}</p>` : '<p class="muted">Žádná data. Importuj CSV nebo vygeneruj demo.</p>');
 
+    const web = this.isWeb();
     $('modal').innerHTML = `
       <div class="mhead"><h2>Nová session a data</h2>${this.s || !this.dashHidden() ? '<button class="btn" data-act="closeModal">✕ Zavřít</button>' : ''}</div>
       <div class="mgrid">
@@ -1134,7 +1137,11 @@ const App = {
       <details class="datasec"${metas.length ? '' : ' open'}>
         <summary><h3>Data (${metas.length})</h3></summary>
         <div class="list">${dataHtml}</div>
-        <div class="import">
+        ${web ? `<div class="import">
+          <button class="btn primary" data-act="srvdata" title="Data se stahují samy při otevření aplikace – tímhle si můžeš ručně ověřit, že máš nejnovější">☁ Zkontrolovat nová data z webu</button>
+        </div>
+        <div id="imStatus" class="muted"></div>
+        <p class="hint">Svíčky NQ a ES se stahují automaticky z webu – na každém počítači při prvním otevření, pak už jen novinky. Nic není potřeba importovat.</p>` : `<div class="import">
           <label>Trh<select id="imInst">${INSTRUMENTS.map(i => `<option value="${i.id}"${i.id === this.nf.inst ? ' selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
           <label>Posun času (h)<input id="imShift" type="number" value="0" step="0.5"></label>
           <label class="btn primary file">📂 Importovat CSV…<input type="file" id="imFile" accept=".csv,.txt" multiple hidden></label>
@@ -1146,7 +1153,7 @@ const App = {
         </div>
         <div id="imStatus" class="muted"></div>
         <p class="hint">Podporované formáty: MT4/MT5 export, HistData.com, Dukascopy, TradingView export, NinjaTrader, obecné CSV s hlavičkou open/high/low/close.
-        Můžeš vybrat víc souborů najednou – spojí se do jedné řady. Nejlepší je M1, vyšší timeframy se dopočítají.</p>
+        Můžeš vybrat víc souborů najednou – spojí se do jedné řady. Nejlepší je M1, vyšší timeframy se dopočítají.</p>`}
       </details>`;
     $('modalBg').classList.remove('hidden');
     this.renderNewForm();
@@ -1324,6 +1331,8 @@ const App = {
   },
 
   /* ---------- data z webu (data/web/manifest.json na GitHub Pages) ---------- */
+  /** Webová verze (GitHub Pages) – data se stahují sama, ruční import není potřeba. */
+  isWeb() { return (/^https?:/.test(location.protocol) && location.hostname !== 'localhost') || !!localStorage.getItem('fxr.forceWeb'); },
   /** Stáhne svíčky, které tomuto počítači chybí nebo jsou novější na serveru. Funguje jen přes http(s). */
   async syncServerData(manual) {
     if (!/^https?:/.test(location.protocol) || this._srvBusy) {
