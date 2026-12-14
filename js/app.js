@@ -18,6 +18,7 @@ const App = {
       else if (!localStorage.getItem(Cloud.OFF)) setTimeout(() => Cloud.showLogin(), 50);
     }
     this.chart = new Chart($('chartWrap'), this);
+    this.initSplit();
     this.bindUI();
     this.bindDash();
     this.startTimeTracking();
@@ -164,6 +165,7 @@ const App = {
     this.k = k;
     this.partial = { o: ds.o[st], h, l, c: ds.c[s.cur] };
     this.chart.setSource(tf, k, this.partial, this.digits());
+    if (this.split) this.refreshPeer();
     this.updateTop();
     this.updateTicket();
     this.updateAccount();
@@ -336,7 +338,20 @@ const App = {
     ];
     if (drawing) items.push(['✕', 'Smazat vybranou kresbu', 'Del', () => this.chart.deleteSelected()]);
     items.push(['🗑', nDraw ? `Smazat všechny kresby (${nDraw})` : 'Žádné kresby', '', () => { this.s.drawings = []; this.chart.selected = null; this.onSelectDrawing(null); this.onDrawingsChanged(); }, false, !nDraw]);
+    items.push('-', ...this.splitItems());
     items.push('-', ['📊', 'Statistiky této session', '', () => this.showDash('analytics', this.s.id)], ['⌂', 'Přehled a session…', '', () => this.showDash('overview')]);
+    this.showMenu(items, cx, cy);
+    this._menuPrice = p;
+  },
+  splitItems() {
+    const o = this.peerSymbol() || 'ES';
+    return [
+      ['▣', 'Jeden graf', '', () => this.setSplit(''), !this.split],
+      ['◫', `Vedle sebe (+ ${o})`, '', () => this.setSplit('h'), this.split === 'h'],
+      ['⊟', `Pod sebou (+ ${o})`, '', () => this.setSplit('v'), this.split === 'v'],
+    ];
+  },
+  showMenu(items, cx, cy) {
     this._menuActs = [];
     $('chartMenu').innerHTML = items.map(it => {
       if (it === '-') return '<div class="msep"></div>';
@@ -347,7 +362,6 @@ const App = {
     m.classList.remove('hidden');
     m.style.left = Math.max(4, Math.min(cx, window.innerWidth - m.offsetWidth - 6)) + 'px';
     m.style.top = Math.max(4, Math.min(cy, window.innerHeight - m.offsetHeight - 6)) + 'px';
-    this._menuPrice = p;
   },
   hideChartMenu() { const m = $('chartMenu'); if (m) m.classList.add('hidden'); },
   quickOrder(side, type, price, lots) {
@@ -700,6 +714,80 @@ const App = {
     this.chart.requestRender();
   },
   onLineDragEnd() { this.refresh(); this.scheduleSave(); },
+  /** Dvojklik na SL otevřené pozice = stop loss na breakeven (vstupní cenu). */
+  onLineDbl(key) {
+    const [a, b, c] = key.split(':');
+    if (a !== 'pos' || c !== 'sl') return;
+    const p = this.s.positions.find(x => x.id === +b); if (!p) return;
+    this.breakEven(p.id);
+    this.toast(`#${p.id}: SL přesunut na breakeven (${this.chart.fp(p.entry)})`);
+  },
+
+  /* ---------- split: druhý trh pro SMT ---------- */
+  initSplit() {
+    const peerApp = {
+      s: { symbol: '', drawings: [] },
+      getLines: () => [], showChartMenu() {}, onAutoChanged() {}, onSelectDrawing() {},
+      onDrawingsChanged() {}, onToolChanged() {}, onLineDrag() {}, onLineDragEnd() {},
+    };
+    this.peerApp = peerApp;
+    this.chart2 = new Chart($('chartWrap2'), peerApp);
+    this.chart2.emptyMsg = 'Otevři session – druhý trh se načte automaticky';
+    this.split = localStorage.getItem('fxr.split') || '';
+    this.applySplitLayout();
+  },
+  peerSymbol() {
+    if (!this.s) return null;
+    const pairs = { NQ: 'ES', ES: 'NQ', MNQ: 'MES', MES: 'MNQ', YM: 'ES', RTY: 'ES' };
+    return pairs[this.s.symbol] || (this.s.symbol === 'ES' ? 'NQ' : 'ES');
+  },
+  applySplitLayout() {
+    const on = !!this.split;
+    $('chartWrap2').classList.toggle('hidden', !on);
+    $('chartArea').classList.toggle('v', this.split === 'v');
+    $('btnSplit').classList.toggle('active', on);
+    this.chart.peer = on ? this.chart2 : null;
+    this.chart2.peer = on ? this.chart : null;
+    if (!on) { this.chart.linkT = null; this.chart.requestRender(); }
+  },
+  setSplit(mode) {
+    this.split = mode; localStorage.setItem('fxr.split', mode);
+    this.applySplitLayout();
+    if (mode) this.refreshPeer();
+    else { this.ds2 = null; this.chart2.setSource(null, -1, null, 5); }
+  },
+  async loadPeer(sym) {
+    if (this._peerLoading === sym) return;
+    this._peerLoading = sym;
+    try {
+      const metas = this._metas || await DB.listMeta();
+      const meta = this.metaFor({ symbol: sym, startTime: this.now() }, metas);
+      if (!meta) { this.ds2 = { missing: sym }; this.chart2.emptyMsg = `Pro ${sym} nejsou data – nahraj je v 🗂 Data`; this.chart2.setSource(null, -1, null, 5); return; }
+      this.chart2.emptyMsg = `Načítám ${sym}…`; this.chart2.setSource(null, -1, null, 5);
+      const ds = Data.build(meta, await DB.getBars(meta.id));
+      ds.sym = sym; ds.inst = getInstrument(sym);
+      if (this.peerSymbol() === sym) { this.ds2 = ds; this.refreshPeer(); }
+    } catch (e) { console.error(e); this.toast('Split: ' + e.message, 'bad'); }
+    finally { this._peerLoading = null; }
+  },
+  refreshPeer() {
+    const sym = this.peerSymbol(), ch = this.chart2;
+    if (!this.split || !sym || !this.ds) return;
+    const ds = this.ds2;
+    if (!ds || (ds.sym || ds.missing) !== sym) { this.loadPeer(sym); return; }
+    if (ds.missing) return;
+    const now = this.now();
+    const cur = Data.lowerBound(ds.t, now + 1) - 1;
+    if (cur < 0) { ch.emptyMsg = `${sym}: pro tento čas nejsou data`; ch.setSource(null, -1, null, 5); return; }
+    const tf = Data.getTF(ds, this.s.tf);
+    const k = Data.bucketIndex(tf, cur), st = Data.bucketStart(tf, k);
+    let h = -Infinity, l = Infinity;
+    for (let j = st; j <= cur; j++) { if (ds.h[j] > h) h = ds.h[j]; if (ds.l[j] < l) l = ds.l[j]; }
+    this.peerApp.s.symbol = sym;
+    const dig = ds.inst ? ds.inst.digits : 2;
+    ch.bw = this.chart.bw; ch.off = this.chart.off;
+    ch.setSource(tf, k, { o: ds.o[st], h, l, c: ds.c[cur] }, dig != null ? dig : 2);
+  },
   onDrawingsChanged() {
     const d = this.chart.selected;
     if (this.isPosTool(d)) this.loadFromPosTool(d);
@@ -1239,6 +1327,7 @@ const App = {
       else if (b.id === 'btnClearDrawings') { if (this.s && this.s.drawings.length && confirm('Smazat všechny kresby?')) { this.s.drawings = []; this.chart.selected = null; this.onDrawingsChanged(); } }
       else if (b.id === 'btnAutoScale') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
       else if (b.id === 'btnResetView') this.chart.resetView();
+      else if (b.id === 'btnSplit') { const r = b.getBoundingClientRect(); setTimeout(() => this.showMenu(this.splitItems(), r.right + 6, r.top), 0); }
     };
 
     // tiket

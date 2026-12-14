@@ -38,6 +38,7 @@ class Chart {
     this.selected = null; this.creating = null; this.shift = false; this.ctrl = false;
     this.tf = null; this.k = -1; this.partial = null; this.digits = 5;
     this.W = 0; this.H = 0; this.dpr = 1;
+    this.peer = null; this.linkT = null; this.emptyMsg = null; // druhý graf (split): sdílený zoom/posun a svislá čára času
 
     new ResizeObserver(() => this.resize()).observe(wrap);
     this.cv.addEventListener('mousedown', e => this.onDown(e));
@@ -124,7 +125,7 @@ class Chart {
     c.font = '11px Inter, "Segoe UI", sans-serif'; c.textBaseline = 'middle';
     if (!this.tf || this.k < 0) {
       c.fillStyle = COL.text; c.textAlign = 'center';
-      c.fillText('Otevři nebo vytvoř session (tlačítko ☰ Session vlevo nahoře)', W / 2, H / 2);
+      c.fillText(this.emptyMsg || 'Otevři nebo vytvoř session (tlačítko ⌂ Přehled vlevo nahoře)', W / 2, H / 2);
       return;
     }
     this.clampView();
@@ -204,6 +205,17 @@ class Chart {
         c.strokeStyle = '#f0b90b'; c.lineWidth = 1.5; c.beginPath(); c.arc(cx, cy, 5, 0, Math.PI * 2); c.stroke(); c.lineWidth = 1;
       }
     }
+    // čas z druhého grafu (split) – svislá čára na stejném čase
+    let linkX = null;
+    if (crossIdx === null && this.linkT != null) {
+      linkX = Math.round(this.xOf(this.timeToIdx(this.linkT))) + 0.5;
+      if (linkX >= 0 && linkX <= pw) { c.strokeStyle = '#8b93a7'; c.setLineDash([4, 4]); c.beginPath(); c.moveTo(linkX, 0); c.lineTo(linkX, ph); c.stroke(); c.setLineDash([]); }
+      else linkX = null;
+    }
+    if (this.peer) {
+      const ct = crossIdx !== null && crossIdx <= k ? this.idxToTime(crossIdx) : null;
+      if (this.peer.linkT !== ct) { this.peer.linkT = ct; this.peer.requestRender(); }
+    }
     c.restore();
 
     // osy
@@ -228,7 +240,18 @@ class Chart {
       c.fillStyle = '#fff'; c.textAlign = 'center'; c.fillText(txt, x, ph + 13);
     }
 
+    if (linkX !== null) {
+      const t = this.linkT, txt = Util.fmtDateDay(t), tw = c.measureText(txt).width + 14;
+      c.fillStyle = COL.tag; c.fillRect(linkX - tw / 2, ph + 1, tw, this.axisH - 2);
+      c.fillStyle = '#fff'; c.textAlign = 'center'; c.fillText(txt, linkX, ph + 13);
+    }
     this.drawLegend(c, crossIdx);
+  }
+  /** Split: druhý graf má stejnou šířku svíček a posun. */
+  syncPeer() {
+    const p = this.peer;
+    if (!p || !p.tf) return;
+    p.bw = this.bw; p.off = this.off; p.requestRender();
   }
 
   axisTag(y, text, bg, fg, faint) {
@@ -492,12 +515,13 @@ class Chart {
         case 'pan':
           this.off = d.off0 - (x - d.x0) / this.bw;
           if (!this.auto) { const dp = (y - d.y0) / this.plotH * (d.max0 - d.min0); this.pMin = d.min0 + dp; this.pMax = d.max0 + dp; }
+          this.syncPeer();
           break;
         case 'pscale': {
           const f = Math.exp((y - d.y0) * 0.006), mid = (d.min0 + d.max0) / 2, half = (d.max0 - d.min0) / 2 * f;
           this.pMin = mid - half; this.pMax = mid + half; break;
         }
-        case 'tscale': this.bw = Math.max(1.5, Math.min(60, d.bw0 * Math.exp((x - d.x0) * 0.006))); break;
+        case 'tscale': this.bw = Math.max(1.5, Math.min(60, d.bw0 * Math.exp((x - d.x0) * 0.006))); this.syncPeer(); break;
         case 'create': this.creating.d.p[1] = this.constrain(this.creating.d, 1, this.pointAt(x, y)); break;
         case 'line': this.app.onLineDrag(d.key, this.priceAt(Math.max(0, Math.min(this.plotH, y)))); break;
         case 'handle':
@@ -556,12 +580,16 @@ class Chart {
       const ix = this.idxAt(x);
       this.bw = Math.max(1.5, Math.min(60, this.bw * Math.exp(-e.deltaY * 0.0015)));
       this.off = ix - this.k + (this.plotW - x) / this.bw - 0.5;
+      this.syncPeer();
     }
     this.requestRender();
   }
   onDbl(e) {
-    const { x } = this.pos(e);
-    if (x > this.plotW) { this.auto = true; this.app.onAutoChanged(); this.requestRender(); }
+    const { x, y } = this.pos(e);
+    if (x > this.plotW) { this.auto = true; this.app.onAutoChanged(); this.requestRender(); return; }
+    // dvojklik na čáru (např. SL pozice → breakeven)
+    const L = this.tool === 'cursor' && y < this.plotH ? this.hitLine(x, y) : null;
+    if (L && this.app.onLineDbl) this.app.onLineDbl(L.key);
   }
 
   /* --- kreslení --- */
@@ -583,5 +611,5 @@ class Chart {
     this.app.onToolChanged(t); this.requestRender();
   }
   /** Výchozí pohled: běžná šířka svíček, poslední svíčka u pravého okraje, automatické měřítko ceny. */
-  resetView() { this.bw = 8; this.off = 10; this.auto = true; this.app.onAutoChanged(); this.requestRender(); }
+  resetView() { this.bw = 8; this.off = 10; this.auto = true; this.app.onAutoChanged(); this.requestRender(); this.syncPeer(); if (this.peer) this.peer.auto = true; }
 }
