@@ -831,7 +831,7 @@ const App = {
   favItems() {
     const items = this.toolButtons().map(b => {
       const t = b.dataset.tool, on = this.favs.includes(t);
-      return [on ? '★' : '☆', b.title.replace(/\s*\(.*\)\s*$/, ''), '', () => { this.toggleFav(t); const r = $('btnFavs').getBoundingClientRect(); setTimeout(() => this.showMenu(this.favItems(), r.right + 6, r.top), 0); }, on];
+      return [on ? '★' : '☆', (b.dataset.t0 || b.title).replace(/\s*\(.*\)\s*$/, ''), '', () => { this.toggleFav(t); const r = $('btnFavs').getBoundingClientRect(); setTimeout(() => this.showMenu(this.favItems(), r.right + 6, r.top), 0); }, on];
     });
     items.push('-', ['👁', this.favHidden ? 'Zobrazit lištu na grafu' : 'Skrýt lištu na grafu', '', () => { this.favHidden = !this.favHidden; localStorage.setItem('fxr.favHidden', this.favHidden ? '1' : ''); this.renderFavs(); }, false, !this.favs.length]);
     items.push(['⟲', 'Vrátit lištu do rohu', '', () => { this.favPos = null; localStorage.removeItem('fxr.favPos'); this.renderFavs(); }, false, !this.favs.length]);
@@ -847,12 +847,16 @@ const App = {
   },
   renderFavs() {
     const btns = this.toolButtons();
-    for (const b of btns) b.classList.toggle('fav', this.favs.includes(b.dataset.tool));
+    for (const b of btns) {
+      b.classList.toggle('fav', this.favs.includes(b.dataset.tool));
+      if (!b.dataset.t0) b.dataset.t0 = b.title;
+      b.title = b.dataset.t0 + (this.favs.includes(b.dataset.tool) ? ' · ★ v oblíbených (klik na hvězdičku = odebrat)' : ' · ☆ klik na hvězdičku v rohu = přidat do oblíbených');
+    }
     $('btnFavs').classList.toggle('active', this.favs.length > 0);
     $('btnFavs').textContent = this.favs.length ? '★' : '☆';
     $('favBtns').innerHTML = this.favs.map(t => {
       const b = btns.find(x => x.dataset.tool === t); if (!b) return '';
-      return `<button data-tool="${t}" class="${b.className.replace(/\b(active|fav)\b/g, '')}${this.chart && this.chart.tool === t ? ' active' : ''}" title="${esc(b.title)} · pravý klik = odebrat z oblíbených">${b.innerHTML}</button>`;
+      return `<button data-tool="${t}" class="${b.className.replace(/\b(active|fav)\b/g, '')}${this.chart && this.chart.tool === t ? ' active' : ''}" title="${esc(b.dataset.t0 || b.title)} · pravý klik = odebrat z oblíbených">${b.innerHTML}</button>`;
     }).join('');
     $('favBar').classList.toggle('hidden', !this.favs.length || this.favHidden);
     this.placeFavBar();
@@ -1398,7 +1402,12 @@ const App = {
 
     $('tools').onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
-      if (b.dataset.tool) this.chart.setTool(b.dataset.tool);
+      if (b.dataset.tool) {
+        // klik na hvězdičku v pravém horním rohu nástroje = přidat/odebrat z oblíbených
+        const r = b.getBoundingClientRect();
+        if (e.clientX > r.right - 14 && e.clientY < r.top + 14) { this.toggleFav(b.dataset.tool); return; }
+        this.chart.setTool(b.dataset.tool);
+      }
       else if (b.id === 'btnMagnet') { this.chart.magnet = !this.chart.magnet; b.classList.toggle('active', this.chart.magnet); }
       else if (b.id === 'btnClearDrawings') { if (this.s && this.s.drawings.length && confirm('Smazat všechny kresby?')) { this.s.drawings = []; this.chart.selected = null; this.onDrawingsChanged(); } }
       else if (b.id === 'btnAutoScale') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
