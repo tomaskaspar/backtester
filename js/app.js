@@ -334,6 +334,7 @@ const App = {
       '-',
       ['⧉', `Kopírovat cenu ${ps}`, '', () => { navigator.clipboard && navigator.clipboard.writeText(ps); this.toast('Zkopírováno: ' + ps, 'info'); }],
       ['—', `Horizontální čára na ${ps}`, '', () => this.chart.addDrawing({ type: 'hline', p: [{ t: this.clock(), price: p }] })],
+      ['↦', `Horizontální paprsek od teď na ${ps}`, 'J', () => this.chart.addDrawing({ type: 'hray', p: [{ t: this.clock(), price: p }] })],
       '-',
       ['▲', `Koupit ${ls} ${this.s.symbol} @ ${ps} ${buyType}`, 'Alt + Shift + B', () => this.quickOrder('buy', buyType, p, lots)],
       ['▼', `Prodat ${ls} ${this.s.symbol} @ ${ps} ${sellType}`, 'Alt + Shift + S', () => this.quickOrder('sell', sellType, p, lots)],
@@ -819,7 +820,7 @@ const App = {
     const d = this._dbD, bar = $('drawBar');
     if (!d) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
     const col = d.color || DRAW_COL[d.type], w = d.width || (d.type === 'fib' ? 1 : 1.5), st = d.style || 'solid';
-    const names = { hline: 'Horizontála', trend: 'Trendová čára', ray: 'Paprsek', rect: 'Obdélník', fib: 'Fibonacci' };
+    const names = { hline: 'Horizontála', hray: 'Horizontální paprsek', trend: 'Trendová čára', ray: 'Paprsek', rect: 'Obdélník', fib: 'Fibonacci' };
     let h = `<span class="lbl">${names[d.type] || ''}</span>`;
     if (d.type !== 'fib') h += `<button data-db="pal" title="Barva"><span class="sw" style="background:${col}"></span></button>`;
     h += '<div class="dsep"></div>' + [1, 2, 3, 4].map(n => `<button data-db="w" data-v="${n}" class="${Math.round(w) === n ? 'on' : ''}" title="Tloušťka ${n} px"><span class="wl" style="height:${n}px"></span></button>`).join('');
@@ -1562,7 +1563,7 @@ const App = {
       if (!$('modalBg').classList.contains('hidden')) { if (e.key === 'Escape' && (this.s || !this.dashHidden())) this.hideModal(); return; }
       if (!this.dashHidden()) { if (e.key === 'Escape' && this.s) this.dashAction('back'); return; }
       if (!this.s) return;
-      const tools = { v: 'cursor', h: 'hline', t: 'trend', r: 'ray', b: 'rect', f: 'fib', l: 'long', s: 'short' };
+      const tools = { v: 'cursor', h: 'hline', j: 'hray', t: 'trend', r: 'ray', b: 'rect', f: 'fib', l: 'long', s: 'short' };
       if (e.key === 'ArrowRight') { e.preventDefault(); this.step(e.shiftKey ? 'base' : 'tf'); }
       else if (e.key === ' ') { e.preventDefault(); this.togglePlay(); }
       else if (e.key === 'Delete' || e.key === 'Backspace') { this.chart.deleteSelected(); }

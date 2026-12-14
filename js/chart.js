@@ -7,14 +7,14 @@ const COL = {
 };
 const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_COL = ['#9e9e9e', '#ef5350', '#ff9800', '#4caf50', '#26a69a', '#2196f3', '#9e9e9e'];
-const DRAW_COL = { hline: '#f0b90b', trend: '#2962ff', ray: '#2962ff', rect: '#7e57c2', fib: '#9e9e9e' };
+const DRAW_COL = { hline: '#f0b90b', hray: '#ff9800', trend: '#2962ff', ray: '#2962ff', rect: '#7e57c2', fib: '#9e9e9e' };
 const DASH = { solid: [], dashed: [8, 5], dotted: [2, 4] };
 /** Barva s průhledností (#rrggbb → rgba). */
 function hexA(hex, a) { const n = parseInt(String(hex).slice(1, 7), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
 /** Čitelná barva textu na daném pozadí. */
 function inkOn(hex) { const n = parseInt(String(hex).slice(1, 7), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255; return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#000' : '#fff'; }
 /** Čistě vodorovná kresba (horizontála, nebo trend/paprsek se stejnou cenou obou bodů). */
-function isHoriz(d) { return d.type === 'hline' || ((d.type === 'trend' || d.type === 'ray') && d.p[1] && d.p[0].price === d.p[1].price); }
+function isHoriz(d) { return d.type === 'hline' || d.type === 'hray' || ((d.type === 'trend' || d.type === 'ray') && d.p[1] && d.p[0].price === d.p[1].price); }
 
 function niceStep(raw) {
   const e = Math.pow(10, Math.floor(Math.log10(raw)));
@@ -337,6 +337,7 @@ class Chart {
       c.beginPath();
       switch (d.type) {
         case 'hline': c.moveTo(0, pts[0].y); c.lineTo(pw, pts[0].y); c.stroke(); break;
+        case 'hray': c.moveTo(pts[0].x, pts[0].y); c.lineTo(Math.max(pw, pts[0].x), pts[0].y); c.stroke(); break;
         case 'trend': c.moveTo(pts[0].x, pts[0].y); c.lineTo(pts[1].x, pts[1].y); c.stroke(); break;
         case 'ray': {
           const e = this.rayEnd(pts); c.moveTo(pts[0].x, pts[0].y); c.lineTo(e.x, e.y); c.stroke(); break;
@@ -420,6 +421,7 @@ class Chart {
       let hit = false;
       switch (d.type) {
         case 'hline': hit = Math.abs(pts[0].y - y) < 5; break;
+        case 'hray': hit = Math.abs(pts[0].y - y) < 5 && x >= pts[0].x - 5; break;
         case 'trend': hit = distSeg(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) < 5; break;
         case 'ray': { const e = this.rayEnd(pts); hit = distSeg(x, y, pts[0].x, pts[0].y, e.x, e.y) < 5; break; }
         case 'rect': hit = x >= Math.min(pts[0].x, pts[1].x) - 4 && x <= Math.max(pts[0].x, pts[1].x) + 4 && y >= Math.min(pts[0].y, pts[1].y) - 4 && y <= Math.max(pts[0].y, pts[1].y) + 4; break;
@@ -487,7 +489,7 @@ class Chart {
     if (y > ph) { this.drag = { type: 'tscale', x0: x, bw0: this.bw }; return; }
     if (this.tool !== 'cursor') {
       const pt = this.pointAt(x, y);
-      if (this.tool === 'hline') { this.addDrawing({ type: 'hline', p: [pt] }); this.setTool('cursor'); return; }
+      if (this.tool === 'hline' || this.tool === 'hray') { this.addDrawing({ type: this.tool, p: [pt] }); this.setTool('cursor'); return; }
       if (this.tool === 'long' || this.tool === 'short') {
         const dir = this.tool === 'long' ? 1 : -1, r = (this.pMax - this.pMin) * 0.06;
         const t1 = this.idxToTime(this.timeToIdx(pt.t) + Math.max(10, Math.round(140 / this.bw)));
