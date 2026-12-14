@@ -1,0 +1,1355 @@
+'use strict';
+/* ===== Aplikace: session, replay, obchodní engine, UI ===== */
+
+const $ = id => document.getElementById(id);
+const esc = Util.esc;
+
+const App = {
+  ds: null, s: null, tfd: null, k: -1, partial: null,
+  playing: false, timer: null, saveTimer: null, tab: 'positions',
+  tk: { side: 'buy', type: 'market', entry: null, slOn: true, sl: 20, tpOn: true, tp: 40, sizeMode: 'risk', size: 1, preview: true },
+
+  async init() {
+    try { await DB.open(); } catch (e) { alert('IndexedDB není dostupná: ' + e); }
+    // cloud: přihlášení kódem (na pozadí), nebo nabídka přihlášení
+    if (typeof Cloud !== 'undefined' && Cloud.init()) {
+      const code = localStorage.getItem(Cloud.KEY);
+      if (code) Cloud.connect(code, false).catch(e => { console.error(e); this.toast('Cloud: ' + e.message, 'bad'); });
+      else if (!localStorage.getItem(Cloud.OFF)) setTimeout(() => Cloud.showLogin(), 50);
+    }
+    this.chart = new Chart($('chartWrap'), this);
+    this.bindUI();
+    this.bindDash();
+    this.startTimeTracking();
+    const last = localStorage.getItem('fxr.last');
+    const sess = this.loadSessions().find(x => x.id === last);
+    // poslední session se načte na pozadí, jako první se ukáže přehled
+    if (sess) { try { await this.openSession(sess); } catch (e) { console.error(e); } }
+    this.showDash('overview');
+  },
+
+  /* ---------- session úložiště ---------- */
+  loadSessions() { try { return JSON.parse(localStorage.getItem('fxr.sessions') || '[]'); } catch { return []; } },
+  sessSig(s) { const { updated, datasetId, ...rest } = s; return s.id + JSON.stringify(rest); },
+  saveSessions(list) {
+    localStorage.setItem('fxr.sessions', JSON.stringify(list));
+    if (typeof Cloud !== 'undefined' && Cloud.code) Cloud.queue(list);
+  },
+  /**
+   * Data k session. Na jiném PC mají data jiné id (importují se zvlášť) – pak se vezme sada stejného trhu,
+   * která pokrývá čas session (přednost mají dlouhá data z HistData).
+   */
+  metaFor(s, metas = this._metas || []) {
+    const exact = metas.find(m => m.id === s.datasetId);
+    if (exact) return exact;
+    const t = s.curTime || s.startTime || 0;
+    const same = metas.filter(m => (this.metaInst(m) || {}).id === s.symbol);
+    const score = m => (m.from <= t && m.to >= t ? 2 : 0) + (m.src === 'histdata' ? 1 : 0);
+    return same.sort((a, b) => score(b) - score(a) || b.n - a.n)[0] || null;
+  },
+  /** Cloud přinesl změněné session z jiného zařízení. */
+  async onCloudChange(ids) {
+    if (this.s && ids.includes(this.s.id)) {
+      const r = this.loadSessions().find(x => x.id === this.s.id);
+      if (!r) { this.s = null; this.chart.setSource(null, -1, null, 5); localStorage.removeItem('fxr.last'); }
+      else if ((r.updated || 0) > (this.s.updated || 0)) {
+        const wasDash = !this.dashHidden();
+        try { await this.openSession(r); this.toast('Session byla změněna na jiném zařízení – načtena nejnovější verze'); } catch (e) { console.error(e); }
+        if (wasDash) await this.showDash();
+        return;
+      }
+    }
+    if (!this.dashHidden()) this.renderDash();
+  },
+  saveNow() {
+    if (!this.s || !this.ds) return;
+    clearTimeout(this.saveTimer);
+    this.s.curTime = this.ds.t[this.s.cur];
+    // ukládá (a posílá do cloudu) jen skutečnou změnu – jinak by si dvě zařízení session přehazovala dokola
+    const sig = this.sessSig(this.s);
+    if (sig === this._savedSig) return;
+    this._savedSig = sig;
+    this.s.updated = Date.now();
+    const list = this.loadSessions();
+    const i = list.findIndex(x => x.id === this.s.id);
+    if (i >= 0) list[i] = this.s; else list.push(this.s);
+    try { this.saveSessions(list); } catch (e) { this.toast('Uložení selhalo: ' + e.message, 'bad'); }
+  },
+  /** Počítá čas strávený backtestingem (jen když je okno vidět a uživatel je aktivní). */
+  startTimeTracking() {
+    this.lastAct = Date.now();
+    const mark = () => { this.lastAct = Date.now(); };
+    for (const ev of ['mousedown', 'keydown', 'wheel']) document.addEventListener(ev, mark, { passive: true });
+    setInterval(() => {
+      const s = this.s;
+      if (!s || document.hidden || !this.dashHidden() || (!this.playing && Date.now() - this.lastAct > 120000)) return;
+      const day = new Date(); const key = `${day.getFullYear()}-${Util.pad2(day.getMonth() + 1)}-${Util.pad2(day.getDate())}`;
+      s.timeSpent = (s.timeSpent || 0) + 10;
+      s.timeLog = s.timeLog || {}; s.timeLog[key] = (s.timeLog[key] || 0) + 10;
+      this.scheduleSave();
+    }, 10000);
+  },
+  scheduleSave() { clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.saveNow(), 500); },
+
+  async openSession(s) {
+    this.stop();
+    const metas = await DB.listMeta();
+    const meta = this.metaFor(s, metas);
+    if (!meta) throw new Error(`Na tomto počítači chybí data ${s.symbol}. Načti je přes 🗂 Data → 📁 Načíst celou složku data.`);
+    s.datasetId = meta.id;
+    if (!this.ds || this.ds.meta.id !== meta.id) {
+      const bars = await DB.getBars(meta.id);
+      this.ds = Data.build(meta, bars);
+    }
+    this.s = s;
+    if (s.curTime) { const i = Data.lowerBound(this.ds.t, s.curTime); if (i < this.ds.n) s.cur = i; }
+    s.cur = Math.max(0, Math.min(s.cur, this.ds.n - 1));
+    for (const p of s.positions) { const i = Data.lowerBound(this.ds.t, p.openTime); if (i < this.ds.n) p.openBar = i; }
+    if (!s.startTime) s.startTime = s.history.length ? Math.min(this.ds.t[s.cur], s.history[0].openTime) : this.ds.t[s.cur];
+    if (s.finished && s.cur < this.endIdx()) s.finished = false; // automatický konec + nová data → jde pokračovat
+    localStorage.setItem('fxr.last', s.id);
+    const tfs = Data.availableTFs(this.ds);
+    if (!tfs.find(t => t.id === s.tf)) s.tf = tfs[Math.min(2, tfs.length - 1)].id;
+    this.buildTfButtons();
+    this.chart.selected = null; this.chart.creating = null; this.chart.off = 10; this.chart.auto = true;
+    $('symLabel').textContent = s.symbol;
+    $('sessName').textContent = s.name + (s.strategy ? ' · ' + s.strategy : '');
+    this.applyUnits();
+    this.tk.entry = null; this.tk.type = 'market';
+    this.syncTicketInputs();
+    this.setTF(s.tf);
+    this.hideModal();
+    this.hideDash();
+    this._savedSig = this.sessSig(s);
+  },
+
+  buildTfButtons() {
+    const tfs = Data.availableTFs(this.ds);
+    $('tfButtons').innerHTML = tfs.map(t => `<button data-tf="${t.id}">${t.id}</button>`).join('');
+  },
+
+  setTF(id) {
+    this.tfd = Data.getTF(this.ds, id);
+    this.s.tf = id;
+    for (const b of $('tfButtons').children) b.classList.toggle('active', b.dataset.tf === id);
+    this.refresh();
+    this.scheduleSave();
+  },
+
+  digits() { const st = this.s.settings; return st.digits != null ? st.digits : Util.digits(st.pipSize); },
+  isFut() { return this.s && this.s.settings.kind === 'fut'; },
+  lotStep() { return (this.s && this.s.settings.step) || 0.01; },
+  fmtLots(v) { return this.lotStep() >= 1 ? String(Math.round(v)) : v.toFixed(2); },
+  sizeWord() { return this.isFut() ? 'kontr.' : 'lotu'; },
+  applyUnits() {
+    const fut = this.isFut();
+    for (const el of document.querySelectorAll('.unit')) el.textContent = fut ? 'body' : 'pips';
+    $('tkLotsBtn').textContent = fut ? 'Kontrakty' : 'Loty';
+    for (const id of ['tkSl', 'tkTp']) $(id).step = fut ? '0.25' : '0.1';
+    $('tkSize').step = this.tk.sizeMode === 'lots' ? String(this.lotStep()) : '0.1';
+  },
+  rp(p) { return +p.toFixed(this.digits()); },
+  pip() { return this.s.settings.pipSize; },
+  spread() { return this.s.settings.spreadPips * this.s.settings.pipSize; },
+  bid() { return this.ds.c[this.s.cur]; },
+  ask() { return this.rp(this.ds.c[this.s.cur] + this.spread()); },
+  now() { return this.ds.t[this.s.cur]; },
+
+  refresh(full = true) {
+    const ds = this.ds, s = this.s, tf = this.tfd;
+    const k = Data.bucketIndex(tf, s.cur);
+    const st = Data.bucketStart(tf, k);
+    let h = -Infinity, l = Infinity;
+    for (let j = st; j <= s.cur; j++) { if (ds.h[j] > h) h = ds.h[j]; if (ds.l[j] < l) l = ds.l[j]; }
+    this.k = k;
+    this.partial = { o: ds.o[st], h, l, c: ds.c[s.cur] };
+    this.chart.setSource(tf, k, this.partial, this.digits());
+    this.updateTop();
+    this.updateTicket();
+    this.updateAccount();
+    if (full) this.renderTab();
+  },
+
+  /* ---------- replay ---------- */
+  step(mode) {
+    const ds = this.ds, s = this.s;
+    if (!s) return;
+    if (s.cur >= this.endIdx()) { this.finishSession(); return; }
+    if (s.finished) s.finished = false; // byla přidána nová data → pokračuje se
+    let target;
+    if (mode === 'base') target = s.cur + 1;
+    else {
+      const tf = this.tfd, k = Data.bucketIndex(tf, s.cur), end = Data.bucketEnd(ds, tf, k);
+      target = s.cur < end ? end : Data.bucketEnd(ds, tf, k + 1);
+    }
+    this.advanceTo(target);
+  },
+  advanceTo(target) {
+    const s = this.s;
+    const end = this.endIdx();
+    target = Math.min(target, end);
+    for (let j = s.cur + 1; j <= target; j++) {
+      s.cur = j;
+      if (s.orders.length || s.positions.length) this.processBar(j);
+    }
+    this.lastAct = Date.now();
+    this.refresh();
+    this.scheduleSave();
+    if (s.cur >= end) this.finishSession();
+  },
+  /** Index posledního baru session: vlastní konec, jinak poslední dostupná data. */
+  endIdx() {
+    const ds = this.ds, s = this.s;
+    if (!s.endTime) return ds.n - 1;
+    return Math.max(0, Math.min(ds.n - 1, Data.lowerBound(ds.t, s.endTime) - 1));
+  },
+  /** Konec session: otevřené pozice se zavřou za trh, čekající příkazy zruší a ukáže se analytika. */
+  finishSession(manual) {
+    const s = this.s; if (!s) return;
+    this.stop();
+    const wasDone = s.finished;
+    if (s.positions.length) for (const p of [...s.positions]) this.closePosition(p, p.side === 'buy' ? this.bid() : this.ask(), s.cur, 'Konec session');
+    s.orders = [];
+    s.finished = true;
+    if (manual) s.endTime = this.clock();
+    if (!wasDone) s.finishedAt = Date.now();
+    this.saveNow(); this.refresh();
+    this.toast(wasDone ? 'Session je dokončená – konec období' : '🏁 Session dokončena', 'info');
+    this.showDash('analytics', s.id);
+  },
+  /* ---------- čas a skoky na seance ---------- */
+  MARKET_SESSIONS: [
+    { id: 'asia', short: 'Asie', name: 'Asijská seance (Tokio)', tz: 'Asia/Tokyo', from: [9, 0], to: [15, 0], color: '#ab47bc' },
+    { id: 'london', short: 'Londýn', name: 'Londýnská seance', tz: 'Europe/London', from: [8, 0], to: [16, 30], color: '#29b6f6' },
+    { id: 'ny', short: 'New York', name: 'Newyorská seance', tz: 'America/New_York', from: [8, 0], to: [17, 0], color: '#ffa726' },
+    { id: 'rth', short: 'RTH', name: 'NY otevření akcií (cash open)', tz: 'America/New_York', from: [9, 30], to: [16, 0], color: '#ef5350' },
+  ],
+  SKIPS: [
+    { label: 'Asijská seance', sess: 'asia', tz: 'Asia/Tokyo', h: 9, m: 0 },
+    { label: 'Londýnská seance', sess: 'london', tz: 'Europe/London', h: 8, m: 0 },
+    { label: 'Newyorská seance', sess: 'ny', tz: 'America/New_York', h: 8, m: 0 },
+    { label: 'NY open 9:30 (RTH)', sess: 'rth', tz: 'America/New_York', h: 9, m: 30 },
+    { label: 'NY close 16:00', sess: 'rth', tz: 'America/New_York', h: 16, m: 0 },
+    { label: 'Nový obchodní den (CME 18:00 NY)', tz: 'America/New_York', h: 18, m: 0 },
+  ],
+  /** "Aktuální čas" replaye = konec posledního odehraného baru. */
+  clock() { return this.ds.t[this.s.cur] + this.ds.baseSec; },
+  openSessions(t) {
+    return this.MARKET_SESSIONS.filter(ms => {
+      const d = Util.D(t, ms.tz), wd = d.getUTCDay();
+      if (wd === 0 || wd === 6) return false;
+      const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+      return mins >= ms.from[0] * 60 + ms.from[1] && mins < ms.to[0] * 60 + ms.to[1];
+    });
+  },
+  /** Nejbližší čas (UTC) po "teď", kdy je v pásmu tz hodina h:m a v datech pro ten den existují bary. */
+  nextOcc(tz, h, m, minAhead = 0) {
+    const ds = this.ds, now = this.clock(), d0 = Util.D(now, tz);
+    for (let k = 0; k < 20; k++) {
+      const cand = Util.fromLocal(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate() + k, h, m, tz);
+      if (cand <= now + minAhead) continue;
+      const i = Data.lowerBound(ds.t, cand);
+      if (i >= ds.n) return null;
+      if (ds.t[i] - cand > 2 * 3600) continue; // ten den nejsou data (víkend / svátek)
+      return cand;
+    }
+    return null;
+  },
+  /** Přehraje vše až do času cand (poslední bar uzavřený nejpozději v cand). */
+  skipToTime(cand, label) {
+    if (!this.s) return;
+    if (cand == null || isNaN(cand)) { this.toast('Tento čas už v datech není', 'bad'); return; }
+    const target = Data.lowerBound(this.ds.t, cand - this.ds.baseSec + 1) - 1;
+    if (target <= this.s.cur) { this.toast('Skákat lze jen dopředu (zpět by to bylo podvádění 🙂)'); return; }
+    this.stop();
+    this.advanceTo(target);
+    this.toast(`⏩ ${label}: ${Util.fmtDateDay(this.clock())} ${Util.tzShort()}`, 'info');
+  },
+  whenLabel(cand) {
+    if (cand == null) return 'v datech už není';
+    const now = this.clock(), a = Util.D(now), b = Util.D(cand);
+    const days = Math.round((Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate()) - Date.UTC(a.getUTCFullYear(), a.getUTCMonth(), a.getUTCDate())) / 86400000);
+    const day = days === 0 ? 'dnes' : days === 1 ? 'zítra' : Util.DAYS[b.getUTCDay()] + ' ' + b.getUTCDate() + '.' + (b.getUTCMonth() + 1) + '.';
+    return `${day} ${Util.fmtTime(cand)} ${Util.tzShort()}`;
+  },
+  renderSkipMenu() {
+    const menu = $('skipMenu');
+    this._skipC = [];
+    let h = '<div class="mlabel">Začátek seance</div>';
+    this.SKIPS.forEach((sk, i) => {
+      const c = this.nextOcc(sk.tz, sk.h, sk.m); this._skipC[i] = c;
+      const ms = this.MARKET_SESSIONS.find(x => x.id === sk.sess);
+      h += `<button class="mi" data-skip="${i}"${c == null ? ' disabled' : ''}><span><i class="dot" style="background:${ms ? ms.color : '#777'}"></i>${sk.label}</span><small>${this.whenLabel(c)}</small></button>`;
+    });
+    const d = Util.D(this.clock());
+    const nextDay = this.nextOcc(Util.TZ, d.getUTCHours(), d.getUTCMinutes(), 12 * 3600);
+    this._skipRel = [this.clock() + 3600, this.clock() + 4 * 3600, nextDay];
+    h += `<div class="msep"></div><div class="mlabel">Posun</div>
+      <button class="mi" data-rel="0"><span>+1 hodina</span><small>${this.whenLabel(this._skipRel[0])}</small></button>
+      <button class="mi" data-rel="1"><span>+4 hodiny</span><small>${this.whenLabel(this._skipRel[1])}</small></button>
+      <button class="mi" data-rel="2"${nextDay == null ? ' disabled' : ''}><span>Další obchodní den (stejný čas)</span><small>${this.whenLabel(nextDay)}</small></button>
+      <div class="msep"></div><div class="mlabel">Na datum a čas (${Util.tzShort()})</div>
+      <div class="mrow"><input type="datetime-local" id="jumpDate" value="${Util.toInput(this.clock())}"><button class="btn primary" id="btnJump">Jít</button></div>
+      <div class="msep"></div><div class="mlabel">Session · konec ${this.s.endTime ? Util.fmtDate(this.s.endTime) : 'automaticky (konec dat)'}</div>
+      <button class="mi" data-end="1"><span>🏁 Ukončit session teď a ukázat statistiky</span><small></small></button>`;
+    menu.innerHTML = h;
+  },
+  toggleSkipMenu(force) {
+    const menu = $('skipMenu');
+    const show = force !== undefined ? force : menu.classList.contains('hidden');
+    if (show && !this.s) return;
+    if (show) {
+      this.renderSkipMenu();
+      const r = $('btnSkip').getBoundingClientRect();
+      menu.style.top = (r.bottom + 4) + 'px';
+      menu.classList.remove('hidden');
+      menu.style.left = Math.max(4, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+    } else menu.classList.add('hidden');
+  },
+  jump() {
+    if (!this.s) return;
+    const t = Util.fromInput($('jumpDate').value);
+    if (isNaN(t)) { this.toast('Zadej datum'); return; }
+    this.toggleSkipMenu(false);
+    this.skipToTime(t, 'Datum');
+  },
+  /* ---------- kontextové menu grafu (pravé tlačítko) ---------- */
+  showChartMenu(cx, cy, price, drawing) {
+    if (!this.s) return;
+    this.toggleSkipMenu(false);
+    const d = this.digits(), inst = getInstrument(this.s.symbol), tick = this.s.settings.tick || (inst && inst.tick) || 0;
+    const p = tick ? this.rp(Math.round(price / tick) * tick) : this.rp(price);
+    const ps = p.toFixed(d), lots = this.ticketLots() || this.lotStep(), ls = this.fmtLots(lots);
+    const buyType = p < this.ask() ? 'limit' : 'stop', sellType = p > this.bid() ? 'limit' : 'stop';
+    const nDraw = this.s.drawings.length;
+    const items = [
+      ['⟲', 'Reset zobrazení grafu', 'Alt + R', () => this.chart.resetView()],
+      ['A', 'Automatické měřítko ceny', 'A', () => { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }, this.chart.auto],
+      '-',
+      ['⧉', `Kopírovat cenu ${ps}`, '', () => { navigator.clipboard && navigator.clipboard.writeText(ps); this.toast('Zkopírováno: ' + ps, 'info'); }],
+      ['—', `Horizontální čára na ${ps}`, '', () => this.chart.addDrawing({ type: 'hline', p: [{ t: this.clock(), price: p }] })],
+      '-',
+      ['▲', `Koupit ${ls} ${this.s.symbol} @ ${ps} ${buyType}`, 'Alt + Shift + B', () => this.quickOrder('buy', buyType, p, lots)],
+      ['▼', `Prodat ${ls} ${this.s.symbol} @ ${ps} ${sellType}`, 'Alt + Shift + S', () => this.quickOrder('sell', sellType, p, lots)],
+      ['✎', `Připravit příkaz na ${ps}…`, '', () => { const tk = this.tk; tk.src = null; tk.preview = true; tk.entry = p; tk.type = (tk.side === 'buy') === (p < this.ask()) ? 'limit' : 'stop'; this.updateTicket(); this.chart.requestRender(); $('tkSubmit').focus(); }],
+      '-',
+    ];
+    if (drawing) items.push(['✕', 'Smazat vybranou kresbu', 'Del', () => this.chart.deleteSelected()]);
+    items.push(['🗑', nDraw ? `Smazat všechny kresby (${nDraw})` : 'Žádné kresby', '', () => { this.s.drawings = []; this.chart.selected = null; this.onSelectDrawing(null); this.onDrawingsChanged(); }, false, !nDraw]);
+    items.push('-', ['📊', 'Statistiky této session', '', () => this.showDash('analytics', this.s.id)], ['⌂', 'Přehled a session…', '', () => this.showDash('overview')]);
+    this._menuActs = [];
+    $('chartMenu').innerHTML = items.map(it => {
+      if (it === '-') return '<div class="msep"></div>';
+      const i = this._menuActs.push(it[3]) - 1;
+      return `<button class="mi${it[4] ? ' checked' : ''}" data-i="${i}"${it[5] ? ' disabled' : ''}><span><b class="ic">${it[0]}</b>${esc(it[1])}</span><small>${it[2]}</small></button>`;
+    }).join('');
+    const m = $('chartMenu');
+    m.classList.remove('hidden');
+    m.style.left = Math.max(4, Math.min(cx, window.innerWidth - m.offsetWidth - 6)) + 'px';
+    m.style.top = Math.max(4, Math.min(cy, window.innerHeight - m.offsetHeight - 6)) + 'px';
+    this._menuPrice = p;
+  },
+  hideChartMenu() { const m = $('chartMenu'); if (m) m.classList.add('hidden'); },
+  quickOrder(side, type, price, lots) {
+    const s = this.s, pip = this.pip(), tk = this.tk, dir = side === 'buy' ? 1 : -1;
+    s.orders.push({
+      id: s.nextId++, side, type, price, lots, time: this.now(),
+      sl: tk.slOn && tk.sl > 0 ? this.rp(price - dir * tk.sl * pip) : null,
+      tp: tk.tpOn && tk.tp > 0 ? this.rp(price + dir * tk.tp * pip) : null,
+    });
+    this.toast(`Příkaz ${side.toUpperCase()} ${type.toUpperCase()} ${this.fmtLots(lots)} @ ${price.toFixed(this.digits())} zadán (SL/TP podle tiketu)`, 'info');
+    this.refresh(); this.scheduleSave();
+  },
+
+  setTZ(tz) {
+    Util.TZ = tz; localStorage.setItem('fxr.tz', tz);
+    if (this.s) { this.refresh(); this.chart.requestRender(); }
+  },
+  togglePlay() { this.playing ? this.stop() : this.play(); },
+  play() {
+    if (!this.s) return;
+    this.stop();
+    this.playing = true; $('btnPlay').textContent = '⏸'; $('btnPlay').classList.add('on');
+    this.timer = setInterval(() => this.step('tf'), 1000 / +$('speed').value);
+  },
+  stop() {
+    this.playing = false; clearInterval(this.timer);
+    const b = $('btnPlay'); if (b) { b.textContent = '▶'; b.classList.remove('on'); }
+  },
+
+  /* ---------- obchodní engine ---------- */
+  money(side, entry, exit, lots) {
+    const st = this.s.settings;
+    return (side === 'buy' ? exit - entry : entry - exit) / st.pipSize * st.pipValue * lots;
+  },
+  floating(p) {
+    const exit = p.side === 'buy' ? this.bid() : this.ask();
+    return this.money(p.side, p.entry, exit, p.lots) - this.s.settings.commission * p.lots;
+  },
+
+  processBar(j) {
+    const ds = this.ds, s = this.s, sp = this.spread();
+    const o = ds.o[j], h = ds.h[j], l = ds.l[j];
+    // čekající příkazy
+    if (s.orders.length) {
+      const keep = [];
+      for (const ord of s.orders) {
+        let fill = null;
+        if (ord.side === 'buy') {
+          if (ord.type === 'limit' && l + sp <= ord.price) fill = Math.min(ord.price, o + sp);
+          if (ord.type === 'stop' && h + sp >= ord.price) fill = Math.max(ord.price, o + sp);
+        } else {
+          if (ord.type === 'limit' && h >= ord.price) fill = Math.max(ord.price, o);
+          if (ord.type === 'stop' && l <= ord.price) fill = Math.min(ord.price, o);
+        }
+        if (fill === null) { keep.push(ord); continue; }
+        this.openPosition({ side: ord.side, lots: ord.lots, entry: this.rp(fill), sl: ord.sl, tp: ord.tp }, j, `${ord.type.toUpperCase()} vyplněn`);
+      }
+      s.orders = keep;
+    }
+    // otevřené pozice – SL / TP
+    for (const p of [...s.positions]) {
+      const fresh = p.openBar === j;
+      let exit = null, reason = null;
+      // nejlepší / nejhorší cena během obchodu (MFE / MAE)
+      const fav = p.side === 'buy' ? h - p.entry : p.entry - (l + sp);
+      const adv = p.side === 'buy' ? p.entry - l : (h + sp) - p.entry;
+      if (p.side === 'buy') {
+        if (!fresh && p.sl != null && o <= p.sl) { exit = o; reason = 'SL'; }
+        else if (!fresh && p.tp != null && o >= p.tp) { exit = o; reason = 'TP'; }
+        else if (p.sl != null && l <= p.sl) { exit = p.sl; reason = 'SL'; }
+        else if (p.tp != null && h >= p.tp) { exit = p.tp; reason = 'TP'; }
+      } else {
+        const ao = o + sp, ah = h + sp, al = l + sp;
+        if (!fresh && p.sl != null && ao >= p.sl) { exit = ao; reason = 'SL'; }
+        else if (!fresh && p.tp != null && ao <= p.tp) { exit = ao; reason = 'TP'; }
+        else if (p.sl != null && ah >= p.sl) { exit = p.sl; reason = 'SL'; }
+        else if (p.tp != null && al <= p.tp) { exit = p.tp; reason = 'TP'; }
+      }
+      if (exit === null) { if (!fresh) { p.mfe = Math.max(p.mfe || 0, fav); p.mae = Math.max(p.mae || 0, adv); } }
+      else {
+        const dist = p.side === 'buy' ? exit - p.entry : p.entry - exit;
+        if (dist >= 0) { p.mfe = Math.max(p.mfe || 0, Math.min(fav, dist)); if (!fresh) p.mae = Math.max(p.mae || 0, adv); }
+        else { p.mae = Math.max(p.mae || 0, Math.min(adv, -dist)); if (!fresh) p.mfe = Math.max(p.mfe || 0, fav); }
+        // SL posunutý na/za vstup = BE / trailing
+        if (reason === 'SL' && this.money(p.side, p.entry, p.sl, 1) >= 0) reason = 'SL (BE/trail)';
+        this.closePosition(p, this.rp(exit), j, reason);
+      }
+    }
+  },
+
+  openPosition(o, bar, why) {
+    const s = this.s;
+    const p = {
+      id: s.nextId++, side: o.side, lots: o.lots, entry: o.entry, sl: o.sl, tp: o.tp, initSl: o.sl,
+      openTime: this.ds.t[bar], openBar: bar,
+      risk: o.sl != null ? Math.abs(this.money(o.side, o.entry, o.sl, o.lots)) : null,
+    };
+    s.positions.push(p);
+    this.toast(`${why || 'Otevřeno'}: ${p.side === 'buy' ? 'BUY' : 'SELL'} ${p.lots} @ ${p.entry.toFixed(this.digits())}`, 'info');
+    return p;
+  },
+
+  closePosition(p, price, bar, reason) {
+    const s = this.s;
+    const pnl = this.money(p.side, p.entry, price, p.lots) - s.settings.commission * p.lots;
+    s.balance += pnl;
+    const move = p.side === 'buy' ? price - p.entry : p.entry - price;
+    const mfe = Math.max(p.mfe || 0, move, 0), mae = Math.max(p.mae || 0, -move, 0);
+    const rd = p.initSl != null ? Math.abs(p.entry - p.initSl) : 0;
+    s.history.push({
+      id: p.id, side: p.side, lots: p.lots, entry: p.entry, exit: price, sl: p.initSl, tp: p.tp,
+      openTime: p.openTime, closeTime: this.ds.t[bar] + this.ds.baseSec,
+      pips: move / this.pip(),
+      pnl, r: p.risk ? pnl / p.risk : null, reason, balance: s.balance, note: '',
+      mfe, mae, mfeR: rd ? mfe / rd : null, maeR: rd ? mae / rd : null, symbol: s.symbol,
+    });
+    s.positions = s.positions.filter(x => x !== p);
+    this.toast(`${reason}: #${p.id} ${Util.smoney(pnl)}`, pnl >= 0 ? 'good' : 'bad');
+  },
+
+  closeManual(id) {
+    const p = this.s.positions.find(x => x.id === id); if (!p) return;
+    this.closePosition(p, p.side === 'buy' ? this.bid() : this.ask(), this.s.cur, 'Ručně');
+    this.refresh(); this.scheduleSave();
+  },
+  closeAll() {
+    for (const p of [...this.s.positions]) this.closePosition(p, p.side === 'buy' ? this.bid() : this.ask(), this.s.cur, 'Ručně');
+    this.refresh(); this.scheduleSave();
+  },
+  breakEven(id) {
+    const p = this.s.positions.find(x => x.id === id); if (!p) return;
+    p.sl = p.entry; this.refresh(); this.scheduleSave();
+  },
+  cancelOrder(id) {
+    this.s.orders = this.s.orders.filter(o => o.id !== id); this.refresh(); this.scheduleSave();
+  },
+
+  /* ---------- tiket ---------- */
+  ticketEntry() {
+    const tk = this.tk;
+    if (tk.type === 'market') return tk.side === 'buy' ? this.ask() : this.bid();
+    if (tk.entry == null) this.defaultEntry();
+    return tk.entry;
+  },
+  defaultEntry() {
+    const tk = this.tk, pip = this.pip();
+    const ref = tk.side === 'buy' ? this.ask() : this.bid();
+    const dir = (tk.side === 'buy') === (tk.type === 'limit') ? -1 : 1;
+    tk.entry = this.rp(ref + dir * 10 * pip);
+  },
+  /** Zaokrouhlení ceny na tick instrumentu. */
+  rt(p) {
+    const inst = getInstrument(this.s.symbol), tick = this.s.settings.tick || (inst && inst.tick) || 0;
+    return tick ? this.rp(Math.round(p / tick) * tick) : this.rp(p);
+  },
+  ticketLevels() {
+    const tk = this.tk, e = this.ticketEntry(), dir = tk.side === 'buy' ? 1 : -1, pip = this.pip();
+    if (tk.lock) {
+      // SL/TP drží pevné cenové úrovně (z nákresu), vzdálenost v bodech se dopočítá od aktuálního vstupu
+      if (tk.lock.sl != null) tk.sl = this.roundPips(Math.abs(e - tk.lock.sl) / pip);
+      if (tk.lock.tp != null) tk.tp = this.roundPips(Math.abs(tk.lock.tp - e) / pip);
+      return { entry: e, sl: tk.slOn ? tk.lock.sl : null, tp: tk.tpOn ? tk.lock.tp : null };
+    }
+    return {
+      entry: e,
+      sl: tk.slOn && tk.sl > 0 ? this.rp(e - dir * tk.sl * pip) : null,
+      tp: tk.tpOn && tk.tp > 0 ? this.rp(e + dir * tk.tp * pip) : null,
+    };
+  },
+  ticketLots() {
+    const tk = this.tk;
+    if (tk.lock) this.ticketLevels();
+    const step = this.lotStep();
+    if (tk.sizeMode === 'lots') return tk.size > 0 ? Math.max(step, Math.round(tk.size / step) * step) : null;
+    if (!tk.slOn) return null;
+    return this.lotsForSl(tk.sl);
+  },
+  lotsForSl(slPips) {
+    const tk = this.tk, step = this.lotStep();
+    if (tk.sizeMode === 'lots') return tk.size > 0 ? Math.max(step, Math.round(tk.size / step) * step) : null;
+    if (!(slPips > 0) || !(tk.size > 0)) return null;
+    const risk = this.s.balance * tk.size / 100;
+    const lots = Math.floor(risk / (slPips * this.s.settings.pipValue) / step + 1e-9) * step;
+    return +Math.max(step, lots).toFixed(2);
+  },
+  roundPips(v) { const q = this.isFut() ? 4 : 10; return Math.round(v * q) / q; },
+
+  /* ---------- nákres Long/Short pozice ---------- */
+  isPosTool(d) { return d && (d.type === 'long' || d.type === 'short'); },
+  posToolInfo(d) {
+    const e = d.p[0].price, side = d.type === 'long' ? 'buy' : 'sell', pip = this.pip(), u = this.isFut() ? 'b' : 'p';
+    const slP = this.roundPips(Math.abs(e - d.sl) / pip), tpP = this.roundPips(Math.abs(d.tp - e) / pip);
+    const lots = this.lotsForSl(slP);
+    const lossM = lots ? Math.abs(this.money(side, e, d.sl, lots)) : null, winM = lots ? Math.abs(this.money(side, e, d.tp, lots)) : null;
+    return {
+      tp: `Cíl: ${tpP} ${u}${winM != null ? ' · +' + Util.money(winM) : ''}`,
+      sl: `Stop: ${slP} ${u}${lossM != null ? ' · −' + Util.money(lossM) : ''}`,
+      mid: `${d.type.toUpperCase()}${lots ? ' · ' + this.fmtLots(lots) + ' ' + this.sizeWord() : ''} · R:R ${slP ? (tpP / slP).toFixed(2) : '—'}`,
+    };
+  },
+  /** Převezme hodnoty z nakresleného Long/Short do tiketu. */
+  loadFromPosTool(d) {
+    if (!this.s || !this.isPosTool(d)) return;
+    const tk = this.tk, pip = this.pip();
+    const inst = getInstrument(this.s.symbol), tick = this.s.settings.tick || (inst && inst.tick) || 0;
+    const entry = tick ? this.rp(Math.round(d.p[0].price / tick) * tick) : this.rp(d.p[0].price);
+    tk.side = d.type === 'long' ? 'buy' : 'sell';
+    const ref = tk.side === 'buy' ? this.ask() : this.bid();
+    const near = Math.abs(entry - ref) <= Math.max(this.spread(), 2 * pip * (this.isFut() ? 0.25 : 0.1));
+    if (near) { tk.type = 'market'; tk.entry = null; }
+    else { tk.type = (tk.side === 'buy') === (entry < ref) ? 'limit' : 'stop'; tk.entry = entry; }
+    tk.slOn = true; tk.tpOn = true;
+    tk.sl = this.roundPips(Math.abs(entry - d.sl) / pip);
+    tk.tp = this.roundPips(Math.abs(d.tp - entry) / pip);
+    tk.src = d.id;
+    this.updateTicket();
+  },
+  /** Zruší držení pevných úrovní SL/TP – zůstanou aktuální vzdálenosti v bodech. */
+  unlockLevels() { if (this.tk.lock) { this.ticketLevels(); this.tk.lock = null; } },
+  onSelectDrawing(d) {
+    const tk = this.tk;
+    if (this.isPosTool(d)) { tk.lock = null; this.loadFromPosTool(d); return; }
+    if (!tk.src) return;
+    // kliknutí mimo nákres: vstup za aktuální cenu, SL a TP zůstanou na nakreslených úrovních
+    const old = this.s.drawings.find(x => x.id === tk.src);
+    tk.src = null;
+    if (old && this.isPosTool(old)) {
+      tk.side = old.type === 'long' ? 'buy' : 'sell';
+      tk.type = 'market'; tk.entry = null; tk.slOn = true; tk.tpOn = true;
+      tk.lock = { sl: this.rt(old.sl), tp: this.rt(old.tp) }; tk.preview = true;
+    }
+    this.updateTicket(); this.chart.requestRender();
+  },
+
+  submitTicket() {
+    if (!this.s) return;
+    const s = this.s, tk = this.tk;
+    const lv = this.ticketLevels(), lots = this.ticketLots();
+    if (!lots) { this.toast(tk.sizeMode === 'risk' ? 'Pro velikost podle rizika nastav stop loss' : 'Zadej velikost v lotech', 'bad'); return; }
+    const up = tk.side === 'buy';
+    if (lv.sl != null && (up ? lv.sl >= lv.entry : lv.sl <= lv.entry)) { this.toast(`Stop loss musí být ${up ? 'pod' : 'nad'} vstupem – cena už je za ním`, 'bad'); return; }
+    if (lv.tp != null && (up ? lv.tp <= lv.entry : lv.tp >= lv.entry)) { this.toast(`Take profit musí být ${up ? 'nad' : 'pod'} vstupem – cena už je za ním`, 'bad'); return; }
+    tk.lock = null;
+    if (tk.type === 'market') {
+      this.openPosition({ side: tk.side, lots, entry: lv.entry, sl: lv.sl, tp: lv.tp }, s.cur, 'Market');
+    } else {
+      const ref = tk.side === 'buy' ? this.ask() : this.bid(), buy = tk.side === 'buy';
+      if (tk.type === 'limit' && (buy ? lv.entry >= ref : lv.entry <= ref)) { this.toast(`Limit musí být ${buy ? 'pod' : 'nad'} aktuální cenou (jinak použij Stop)`, 'bad'); return; }
+      if (tk.type === 'stop' && (buy ? lv.entry <= ref : lv.entry >= ref)) { this.toast(`Stop musí být ${buy ? 'nad' : 'pod'} aktuální cenou (jinak použij Limit)`, 'bad'); return; }
+      s.orders.push({ id: s.nextId++, side: tk.side, type: tk.type, price: lv.entry, sl: lv.sl, tp: lv.tp, lots, time: this.now() });
+      this.toast(`Příkaz ${tk.side.toUpperCase()} ${tk.type.toUpperCase()} ${lots} @ ${lv.entry.toFixed(this.digits())} zadán`, 'info');
+      tk.entry = null; tk.type = 'market';
+    }
+    tk.preview = false; // po zadání obchodu náhled zmizí (znovu ho ukáže klik na Market/Limit/Stop)
+    this.syncTicketInputs();
+    this.refresh(); this.scheduleSave();
+  },
+
+  syncTicketInputs() {
+    const tk = this.tk;
+    $('tkBuy').classList.toggle('active', tk.side === 'buy');
+    $('tkSell').classList.toggle('active', tk.side === 'sell');
+    for (const b of $('tkType').children) b.classList.toggle('active', b.dataset.v === tk.type);
+    for (const b of $('tkSizeMode').children) b.classList.toggle('active', b.dataset.v === tk.sizeMode);
+    $('tkSizeLbl').textContent = tk.sizeMode === 'risk' ? 'Riziko (% účtu)' : (this.isFut() ? 'Kontrakty' : 'Loty');
+    $('tkSlOn').checked = tk.slOn; $('tkTpOn').checked = tk.tpOn; $('tkPreview').checked = tk.preview;
+    const setv = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
+    setv('tkSl', tk.sl); setv('tkTp', tk.tp); setv('tkSize', tk.size);
+    if (this.s && tk.type !== 'market') setv('tkEntry', this.ticketEntry().toFixed(this.digits()));
+  },
+
+  updateTicket() {
+    if (!this.s) return;
+    const tk = this.tk, d = this.digits();
+    $('tkBid').textContent = this.bid().toFixed(d);
+    $('tkAsk').textContent = this.ask().toFixed(d);
+    $('rowEntry').style.display = tk.type === 'market' ? 'none' : '';
+    const srcD = tk.src && this.chart.selected && this.chart.selected.id === tk.src ? this.chart.selected : null;
+    if (!srcD) tk.src = null;
+    $('tkSrc').classList.toggle('hidden', !srcD && !tk.lock);
+    if (!srcD && tk.lock) $('tkSrc').innerHTML = `📌 SL a TP drží úrovně z nákresu: SL <b>${tk.lock.sl.toFixed(this.digits())}</b> · TP <b>${tk.lock.tp.toFixed(this.digits())}</b> <button class="unlock" title="Uvolnit – SL/TP zase v bodech od vstupu (Esc)">✕</button>`;
+    if (srcD) $('tkSrc').innerHTML = `📐 Hodnoty převzaty z nákresu <b>${srcD.type.toUpperCase()}</b>${tk.type === 'market' ? ' (za trh)' : ` (${tk.type.toUpperCase()})`}`;
+    this.syncTicketInputs();
+    const lv = this.ticketLevels(), lots = this.ticketLots();
+    $('tkSlPrice').textContent = lv.sl != null ? '→ ' + lv.sl.toFixed(d) : '';
+    $('tkTpPrice').textContent = lv.tp != null ? '→ ' + lv.tp.toFixed(d) : '';
+    let html = '';
+    if (lots) {
+      const risk = lv.sl != null ? Math.abs(this.money(tk.side, lv.entry, lv.sl, lots)) : null;
+      const rew = lv.tp != null ? Math.abs(this.money(tk.side, lv.entry, lv.tp, lots)) : null;
+      html += `<div><span>Velikost</span><b>${this.fmtLots(lots)} ${this.sizeWord()}</b></div>`;
+      if (risk != null) html += `<div><span>Riziko</span><b class="neg">${Util.money(risk)} (${(risk / this.s.balance * 100).toFixed(2)} %)</b></div>`;
+      if (rew != null) html += `<div><span>Zisk při TP</span><b class="pos">${Util.money(rew)}</b></div>`;
+      if (risk && rew) html += `<div><span>R:R</span><b>1 : ${(rew / risk).toFixed(2)}</b></div>`;
+    } else html = `<div class="muted">${tk.sizeMode === 'risk' ? 'Nastav SL pro výpočet velikosti' : 'Zadej loty'}</div>`;
+    $('tkSummary').innerHTML = html;
+    const sub = $('tkSubmit');
+    const verb = tk.side === 'buy' ? 'Koupit' : 'Prodat';
+    sub.textContent = tk.type === 'market' ? `${verb} ${lots ? this.fmtLots(lots) + ' ' + this.sizeWord() : ''} za trh` : `${verb} ${tk.type.toUpperCase()} @ ${lv.entry.toFixed(d)}`;
+    sub.className = 'submit ' + tk.side;
+  },
+
+  /* ---------- čáry na grafu ---------- */
+  getLines() {
+    if (!this.s || !this.ds) return [];
+    const L = [], s = this.s, d = this.digits(), pip = this.pip();
+    const pips = (a, b) => (Math.abs(a - b) / pip).toFixed(1);
+    for (const p of s.positions) {
+      L.push({ key: `pos:${p.id}:entry`, price: p.entry, color: p.side === 'buy' ? '#2962ff' : '#e65100', label: `#${p.id} ${p.side === 'buy' ? 'BUY' : 'SELL'} ${p.lots}   ${Util.smoney(this.floating(p))}` });
+      if (p.sl != null) L.push({ key: `pos:${p.id}:sl`, price: p.sl, color: '#c62828', drag: true, label: `SL  ${Util.smoney(this.money(p.side, p.entry, p.sl, p.lots))}  (${pips(p.sl, p.entry)} ${this.isFut() ? 'b' : 'p'})` });
+      if (p.tp != null) L.push({ key: `pos:${p.id}:tp`, price: p.tp, color: '#2e7d32', drag: true, label: `TP  ${Util.smoney(this.money(p.side, p.entry, p.tp, p.lots))}  (${pips(p.tp, p.entry)} ${this.isFut() ? 'b' : 'p'})` });
+    }
+    for (const o of s.orders) {
+      L.push({ key: `ord:${o.id}:price`, price: o.price, color: o.side === 'buy' ? '#2962ff' : '#e65100', dashed: true, drag: true, label: `#${o.id} ${o.side.toUpperCase()} ${o.type.toUpperCase()} ${o.lots}` });
+      if (o.sl != null) L.push({ key: `ord:${o.id}:sl`, price: o.sl, color: '#c62828', dashed: true, drag: true, label: `SL #${o.id}  ${Util.smoney(this.money(o.side, o.price, o.sl, o.lots))}` });
+      if (o.tp != null) L.push({ key: `ord:${o.id}:tp`, price: o.tp, color: '#2e7d32', dashed: true, drag: true, label: `TP #${o.id}  ${Util.smoney(this.money(o.side, o.price, o.tp, o.lots))}` });
+    }
+    if (this.tk.preview && !this.tk.src && this.chart.tool === 'cursor' && !this.chart.creating) {
+      const tk = this.tk, lv = this.ticketLevels(), lots = this.ticketLots();
+      L.push({ key: 'pv:entry', price: lv.entry, color: '#5d6170', dashed: true, drag: true, faint: true, label: `Náhled ${tk.side.toUpperCase()} ${tk.type === 'market' ? 'MARKET' : tk.type.toUpperCase()}${lots ? ' ' + this.fmtLots(lots) : ''}` });
+      if (lv.sl != null) L.push({ key: 'pv:sl', price: lv.sl, color: '#8e2a2a', dashed: true, drag: true, faint: true, label: `SL ${tk.sl} ${this.isFut() ? 'b' : 'p'}${lots ? '  ' + Util.smoney(this.money(tk.side, lv.entry, lv.sl, lots)) : ''}` });
+      if (lv.tp != null) L.push({ key: 'pv:tp', price: lv.tp, color: '#2a6b2e', dashed: true, drag: true, faint: true, label: `TP ${tk.tp} ${this.isFut() ? 'b' : 'p'}${lots ? '  ' + Util.smoney(this.money(tk.side, lv.entry, lv.tp, lots)) : ''}` });
+    }
+    return L;
+  },
+
+  onLineDrag(key, price) {
+    price = this.rp(price);
+    const [a, b, c] = key.split(':');
+    if (a === 'pv') {
+      const tk = this.tk;
+      if (b === 'entry') {
+        const ref = tk.side === 'buy' ? this.ask() : this.bid();
+        tk.type = (tk.side === 'buy') === (price < ref) ? 'limit' : 'stop';
+        tk.entry = price;
+      } else {
+        const e = this.ticketEntry();
+        const q = this.isFut() ? 4 : 10;
+        const v = Math.round(Math.abs(price - e) / this.pip() * q) / q;
+        if (tk.lock) tk.lock[b] = price;
+        else if (b === 'sl') tk.sl = v; else tk.tp = v;
+      }
+      this.updateTicket();
+    } else {
+      const id = +b, s = this.s;
+      const obj = a === 'pos' ? s.positions.find(x => x.id === id) : s.orders.find(x => x.id === id);
+      if (!obj) return;
+      obj[c] = price;
+    }
+    this.chart.requestRender();
+  },
+  onLineDragEnd() { this.refresh(); this.scheduleSave(); },
+  onDrawingsChanged() {
+    const d = this.chart.selected;
+    if (this.isPosTool(d)) this.loadFromPosTool(d);
+    this.chart.requestRender(); this.scheduleSave();
+  },
+  onToolChanged(t) { for (const b of document.querySelectorAll('#tools [data-tool]')) b.classList.toggle('active', b.dataset.tool === t); if (this.chart) this.chart.requestRender(); },
+  onAutoChanged() { $('btnAutoScale').classList.toggle('active', this.chart.auto); },
+
+  /* ---------- horní lišta, účet ---------- */
+  updateTop() {
+    const t = this.clock();
+    $('curTime').textContent = Util.fmtDateDay(t);
+    $('curTime').title = 'Aktuální čas replaye (konec poslední odehrané svíčky)';
+    $('sessBadges').innerHTML = this.openSessions(t).map(ms =>
+      `<span class="sbadge" style="color:${ms.color};border-color:${ms.color}55;background:${ms.color}18" title="${ms.name} je otevřená">${ms.short}</span>`).join('');
+    const pct = this.s.cur / (this.ds.n - 1) * 100;
+    $('progress').style.width = pct.toFixed(2) + '%';
+  },
+  updateAccount() {
+    const s = this.s;
+    let fl = 0; for (const p of s.positions) fl += this.floating(p);
+    const eq = s.balance + fl, net = s.balance - s.startBalance;
+    $('acBal').textContent = Util.money(s.balance);
+    $('acEq').textContent = Util.money(eq);
+    $('acFl').textContent = Util.smoney(fl); $('acFl').className = fl > 0 ? 'pos' : fl < 0 ? 'neg' : '';
+    $('acNet').textContent = `${Util.smoney(net)} (${(net / s.startBalance * 100).toFixed(2)} %)`;
+    $('acNet').className = net > 0 ? 'pos' : net < 0 ? 'neg' : '';
+    $('cntPos').textContent = s.positions.length || '';
+    $('cntOrd').textContent = s.orders.length || '';
+    $('cntHist').textContent = s.history.length || '';
+  },
+
+  /* ---------- spodní panel ---------- */
+  renderTab() {
+    if (!this.s) return;
+    const box = $('tabContent');
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    for (const b of document.querySelectorAll('#tabs [data-tab]')) b.classList.toggle('active', b.dataset.tab === this.tab);
+    const s = this.s, d = this.digits(), f = v => v == null ? '—' : v.toFixed(d);
+    const cls = v => v > 0 ? 'pos' : v < 0 ? 'neg' : '';
+    let h = '';
+    if (this.tab === 'positions') {
+      if (!s.positions.length) h = '<p class="empty">Žádné otevřené pozice. Vstup přes panel vpravo.</p>';
+      else {
+        h = `<table><tr><th>#</th><th>Směr</th><th>Loty</th><th>Otevřeno</th><th>Vstup</th><th>SL</th><th>TP</th><th>Cena</th><th>${this.isFut() ? 'Body' : 'Pips'}</th><th>P/L</th><th></th></tr>`;
+        for (const p of s.positions) {
+          const cur = p.side === 'buy' ? this.bid() : this.ask();
+          const pp = (p.side === 'buy' ? cur - p.entry : p.entry - cur) / this.pip();
+          const fl = this.floating(p);
+          h += `<tr><td>${p.id}</td><td class="${p.side}">${p.side.toUpperCase()}</td><td>${p.lots}</td><td>${Util.fmtDate(p.openTime)}</td><td>${f(p.entry)}</td>
+            <td><input class="cell" data-pos="${p.id}" data-field="sl" value="${p.sl ?? ''}" placeholder="—"></td>
+            <td><input class="cell" data-pos="${p.id}" data-field="tp" value="${p.tp ?? ''}" placeholder="—"></td>
+            <td>${f(cur)}</td><td class="${cls(pp)}">${pp.toFixed(1)}</td><td class="${cls(fl)}"><b>${Util.smoney(fl)}</b></td>
+            <td class="acts"><button data-act="be" data-id="${p.id}" title="Posunout SL na vstup">BE</button><button data-act="close" data-id="${p.id}" class="danger">Zavřít</button></td></tr>`;
+        }
+        h += '</table>';
+      }
+    } else if (this.tab === 'orders') {
+      if (!s.orders.length) h = '<p class="empty">Žádné čekající příkazy.</p>';
+      else {
+        h = `<table><tr><th>#</th><th>Typ</th><th>Loty</th><th>Zadáno</th><th>Cena</th><th>SL</th><th>TP</th><th></th></tr>`;
+        for (const o of s.orders) {
+          h += `<tr><td>${o.id}</td><td class="${o.side}">${o.side.toUpperCase()} ${o.type.toUpperCase()}</td><td>${o.lots}</td><td>${Util.fmtDate(o.time)}</td>
+            <td><input class="cell" data-ord="${o.id}" data-field="price" value="${o.price}"></td>
+            <td><input class="cell" data-ord="${o.id}" data-field="sl" value="${o.sl ?? ''}" placeholder="—"></td>
+            <td><input class="cell" data-ord="${o.id}" data-field="tp" value="${o.tp ?? ''}" placeholder="—"></td>
+            <td class="acts"><button data-act="cancel" data-id="${o.id}" class="danger">Zrušit</button></td></tr>`;
+        }
+        h += '</table>';
+      }
+    } else if (this.tab === 'history') {
+      if (!s.history.length) h = '<p class="empty">Zatím žádné uzavřené obchody.</p>';
+      else {
+        h = `<div class="tabbar"><button class="btn" data-act="export">⬇ Export CSV</button></div>
+          <table><tr><th>#</th><th>Směr</th><th>Loty</th><th>Otevřeno</th><th>Vstup</th><th>Zavřeno</th><th>Výstup</th><th>Důvod</th><th>${this.isFut() ? 'Body' : 'Pips'}</th><th>R</th><th>P/L</th><th>Zůstatek</th><th>Poznámka</th></tr>`;
+        for (const x of [...s.history].reverse()) {
+          h += `<tr><td>${x.id}</td><td class="${x.side}">${x.side.toUpperCase()}</td><td>${x.lots}</td><td>${Util.fmtDate(x.openTime)}</td><td>${f(x.entry)}</td>
+            <td>${Util.fmtDate(x.closeTime)}</td><td>${f(x.exit)}</td><td>${esc(x.reason)}</td><td class="${cls(x.pips)}">${x.pips.toFixed(1)}</td>
+            <td class="${cls(x.r)}">${x.r == null ? '—' : x.r.toFixed(2)}</td><td class="${cls(x.pnl)}"><b>${Util.smoney(x.pnl)}</b></td><td>${Util.money(x.balance)}</td>
+            <td><input class="cell note" data-hist="${x.id}" value="${esc(x.note || '')}" placeholder="…"></td></tr>`;
+        }
+        h += '</table>';
+      }
+    } else if (this.tab === 'stats') {
+      h = this.statsHtml();
+    }
+    box.innerHTML = h;
+    if (this.tab === 'stats') this.drawEquity();
+  },
+
+  computeStats() {
+    const s = this.s, H = s.history, n = H.length;
+    const wins = H.filter(x => x.pnl > 0), losses = H.filter(x => x.pnl <= 0);
+    const gp = wins.reduce((a, x) => a + x.pnl, 0), gl = -losses.reduce((a, x) => a + x.pnl, 0);
+    const net = gp - gl;
+    let bal = s.startBalance, peak = bal, mdd = 0, mddPct = 0, cw = 0, cl = 0, mcw = 0, mcl = 0, hold = 0;
+    for (const x of H) {
+      bal += x.pnl; if (bal > peak) peak = bal;
+      const dd = peak - bal; if (dd > mdd) mdd = dd; if (dd / peak > mddPct) mddPct = dd / peak;
+      if (x.pnl > 0) { cw++; cl = 0; } else { cl++; cw = 0; }
+      mcw = Math.max(mcw, cw); mcl = Math.max(mcl, cl);
+      hold += x.closeTime - x.openTime;
+    }
+    const rs = H.filter(x => x.r != null).map(x => x.r);
+    const longs = H.filter(x => x.side === 'buy'), shorts = H.filter(x => x.side === 'sell');
+    const wr = arr => arr.length ? (arr.filter(x => x.pnl > 0).length / arr.length * 100).toFixed(1) + ' %' : '—';
+    return {
+      n, wins: wins.length, losses: losses.length, winRate: n ? wins.length / n * 100 : 0,
+      net, gp, gl, pf: gl > 0 ? gp / gl : (gp > 0 ? Infinity : 0),
+      avgWin: wins.length ? gp / wins.length : 0, avgLoss: losses.length ? -gl / losses.length : 0,
+      exp: n ? net / n : 0, avgR: rs.length ? rs.reduce((a, b) => a + b, 0) / rs.length : null, totR: rs.reduce((a, b) => a + b, 0),
+      best: n ? Math.max(...H.map(x => x.pnl)) : 0, worst: n ? Math.min(...H.map(x => x.pnl)) : 0,
+      mdd, mddPct: mddPct * 100, mcw, mcl, hold: n ? hold / n : 0,
+      longs: longs.length, shorts: shorts.length, wrL: wr(longs), wrS: wr(shorts),
+      ret: (s.balance - s.startBalance) / s.startBalance * 100,
+    };
+  },
+  statsHtml() {
+    const st = this.computeStats();
+    const cls = v => v > 0 ? 'pos' : v < 0 ? 'neg' : '';
+    const card = (k, v, c = '') => `<div class="stat"><span>${k}</span><b class="${c}">${v}</b></div>`;
+    return `<div class="stats">
+      <div class="tabbar"><button class="btn primary" data-act="analytics">📊 Kompletní analytika session</button></div>
+      <div class="statgrid">
+        ${card('Čistý zisk', Util.smoney(st.net), cls(st.net))}
+        ${card('Výnos', st.ret.toFixed(2) + ' %', cls(st.ret))}
+        ${card('Obchodů', st.n)}
+        ${card('Win rate', st.winRate.toFixed(1) + ' %')}
+        ${card('Profit factor', st.pf === Infinity ? '∞' : st.pf.toFixed(2))}
+        ${card('Expectancy / obchod', Util.smoney(st.exp), cls(st.exp))}
+        ${card('Průměrné R', st.avgR == null ? '—' : st.avgR.toFixed(2) + ' R', cls(st.avgR))}
+        ${card('Celkem R', st.totR.toFixed(2) + ' R', cls(st.totR))}
+        ${card('Prům. zisk', Util.money(st.avgWin), 'pos')}
+        ${card('Prům. ztráta', Util.money(st.avgLoss), 'neg')}
+        ${card('Nejlepší obchod', Util.smoney(st.best), cls(st.best))}
+        ${card('Nejhorší obchod', Util.smoney(st.worst), cls(st.worst))}
+        ${card('Max. drawdown', Util.money(st.mdd) + ` (${st.mddPct.toFixed(2)} %)`, st.mdd ? 'neg' : '')}
+        ${card('Série výher / proher', `${st.mcw} / ${st.mcl}`)}
+        ${card('Long / Short', `${st.longs} (${st.wrL}) / ${st.shorts} (${st.wrS})`)}
+        ${card('Prům. doba držení', st.n ? Util.durFmt(st.hold) : '—')}
+      </div>
+      <div class="equity"><div class="eqtitle">Equity křivka (uzavřené obchody)</div><canvas id="eqCanvas"></canvas></div>
+    </div>`;
+  },
+  drawEquity() {
+    const cv = $('eqCanvas'); if (!cv) return;
+    const r = cv.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const W = Math.floor(r.width) - 2, H = Math.floor(r.height) - 26;
+    cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const s = this.s, pts = [s.startBalance, ...s.history.map(x => x.balance)];
+    if (pts.length < 2) { c.fillStyle = '#8a8f9c'; c.font = '12px Segoe UI'; c.fillText('Zatím žádná data', 10, 20); return; }
+    let lo = Math.min(...pts), hi = Math.max(...pts); if (hi === lo) { hi += 1; lo -= 1; }
+    const pad = 8, x = i => pad + i / (pts.length - 1) * (W - pad * 2), y = v => pad + (hi - v) / (hi - lo) * (H - pad * 2);
+    c.strokeStyle = '#2a2e39'; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(0, y(s.startBalance)); c.lineTo(W, y(s.startBalance)); c.stroke(); c.setLineDash([]);
+    const up = pts[pts.length - 1] >= s.startBalance;
+    c.beginPath(); pts.forEach((v, i) => i ? c.lineTo(x(i), y(v)) : c.moveTo(x(i), y(v)));
+    c.strokeStyle = up ? '#26a69a' : '#ef5350'; c.lineWidth = 2; c.stroke();
+    c.lineTo(x(pts.length - 1), H); c.lineTo(x(0), H); c.closePath();
+    c.fillStyle = up ? 'rgba(38,166,154,0.12)' : 'rgba(239,83,80,0.12)'; c.fill();
+  },
+
+  exportCSV() {
+    const s = this.s, d = this.digits();
+    const rows = [['id', 'side', 'lots', 'open_time', 'entry', 'close_time', 'exit', 'sl', 'tp', 'reason', 'pips', 'r', 'pnl', 'balance', 'note']];
+    for (const x of s.history) rows.push([x.id, x.side, x.lots, Util.fmtDate(x.openTime), x.entry.toFixed(d), Util.fmtDate(x.closeTime), x.exit.toFixed(d),
+      x.sl ?? '', x.tp ?? '', x.reason, x.pips.toFixed(1), x.r == null ? '' : x.r.toFixed(2), x.pnl.toFixed(2), x.balance.toFixed(2), '"' + (x.note || '').replace(/"/g, '""') + '"']);
+    const blob = new Blob([rows.map(r => r.join(',')).join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `${s.name.replace(/[^\w\-]+/g, '_')}_obchody.csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+
+  /* ---------- modální okno session ---------- */
+  nf: { inst: 'NQ', bal: 100000, custom: false, name: '', strategy: '', err: false, endMode: 'auto', end: null },
+  metaInst(m) { return getInstrument(m.instrument || m.symbol); },
+
+  async showSessions() {
+    this.stop();
+    const sessions = this.loadSessions().sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    const metas = (await DB.listMeta().catch(() => [])).sort((a, b) => b.created - a.created);
+    this._metas = metas;
+    const sessHtml = sessions.length ? sessions.map(s => {
+      const meta = this.metaFor(s, metas);
+      return `<div class="item${this.s && this.s.id === s.id ? ' current' : ''}">
+        <div><b>${esc(s.name)}</b>${s.strategy ? ` <span class="badge">${esc(s.strategy)}</span>` : ''}<small>${esc(s.symbol)} · ${s.curTime ? Util.fmtDate(s.curTime) : ''} · ${Util.money(s.balance)} · ${s.history.length} obchodů${meta ? '' : ' · <span class="neg">data chybí</span>'}</small></div>
+        <div class="acts"><button class="btn primary" data-act="open" data-id="${s.id}">Otevřít</button><button class="btn" data-act="dupSession" data-id="${s.id}" title="Duplikovat">⧉</button><button class="btn danger" data-act="delSession" data-id="${s.id}" title="Smazat">✕</button></div></div>`;
+    }).join('') : '<p class="muted">Zatím žádná session. Vytvoř novou vpravo.</p>';
+    const dataHtml = metas.length ? metas.map(m => `<div class="item"><div><b>${esc(m.symbol)}</b> <span class="badge">${Util.tfName(m.baseSec)}</span><small>${esc(m.name)} · ${Util.fmtDate(m.from, false)} → ${Util.fmtDate(m.to, false)} · ${m.n.toLocaleString('cs-CZ')} barů</small></div>
+        <div class="acts"><label class="btn" title="Přidat nová data ze CSV (např. po novém stažení) – session pokračují">⟳ Aktualizovat<input type="file" class="upFile" data-id="${m.id}" accept=".csv,.txt" multiple hidden></label><button class="btn danger" data-act="delData" data-id="${m.id}" title="Smazat data">✕</button></div></div>`).join('') : '<p class="muted">Žádná data. Importuj CSV nebo vygeneruj demo.</p>';
+
+    $('modal').innerHTML = `
+      <div class="mhead"><h2>Nová session a data</h2>${this.s || !this.dashHidden() ? '<button class="btn" data-act="closeModal">✕ Zavřít</button>' : ''}</div>
+      <div class="mgrid">
+        <div class="mcol"><h3>Nová session</h3><div class="form" id="newForm"></div></div>
+        <div class="mcol"><h3>Uložené session</h3><div class="list">${sessHtml}</div></div>
+      </div>
+      <details class="datasec"${metas.length ? '' : ' open'}>
+        <summary><h3>Data (${metas.length})</h3></summary>
+        <div class="list">${dataHtml}</div>
+        <div class="import">
+          <label>Trh<select id="imInst">${INSTRUMENTS.map(i => `<option value="${i.id}"${i.id === this.nf.inst ? ' selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
+          <label>Posun času (h)<input id="imShift" type="number" value="0" step="0.5"></label>
+          <label class="btn primary file">📂 Importovat CSV…<input type="file" id="imFile" accept=".csv,.txt" multiple hidden></label>
+          <button class="btn" data-act="demo">Vygenerovat demo data</button>
+        </div>
+        <div class="import">
+          <label class="btn primary file" title="Vyber složku C:\\fxreplay\\data – načtou se všechny roční soubory NQ_M1_2010.csv … ES_M1_2026.csv (z „Stahnout dlouha data.bat“), každý trh do jedné sady dat">📁 Načíst celou složku data (NQ + ES, všechny roky)…<input type="file" id="imFolder" webkitdirectory multiple hidden></label>
+        </div>
+        <div id="imStatus" class="muted"></div>
+        <p class="hint">Podporované formáty: MT4/MT5 export, HistData.com, Dukascopy, TradingView export, NinjaTrader, obecné CSV s hlavičkou open/high/low/close.
+        Můžeš vybrat víc souborů najednou – spojí se do jedné řady. Nejlepší je M1, vyšší timeframy se dopočítají.</p>
+      </details>`;
+    $('modalBg').classList.remove('hidden');
+    this.renderNewForm();
+  },
+
+  renderNewForm() {
+    const nf = this.nf, metas = this._metas || [];
+    const strategies = [...new Set(this.loadSessions().map(s => s.strategy).filter(Boolean))];
+    const withData = new Set(metas.map(m => (this.metaInst(m) || {}).id));
+    const main = ['NQ', 'ES'], others = INSTRUMENTS.filter(i => !main.includes(i.id));
+    const inst = INSTRUMENTS.find(i => i.id === nf.inst) || INSTRUMENTS[0];
+    const instMetas = metas.filter(m => (this.metaInst(m) || {}).id === inst.id);
+    if (!instMetas.find(m => m.id === nf.dataId)) { nf.dataId = instMetas[0] ? instMetas[0].id : null; nf.start = null; }
+    const meta = instMetas.find(m => m.id === nf.dataId);
+    if (meta && !nf.start) nf.start = Util.toInput(meta.from + Math.min(30 * 86400, (meta.to - meta.from) * 0.2));
+    const chip = (id, label, act, active, dot) => `<button class="chip${active ? ' active' : ''}" data-act="${act}" data-id="${id}">${label}${dot ? '<i class="dot"></i>' : ''}</button>`;
+
+    $('newForm').innerHTML = `
+      <label><span>Název session <span class="req">*</span></span>
+        <input id="nfName" class="${nf.err ? 'invalid' : ''}" placeholder="Pojmenuj session" value="${esc(nf.name)}"></label>
+      ${nf.err ? '<div class="errmsg">Toto pole je povinné.</div>' : ''}
+
+      <div class="flabel">Trh <span class="req">*</span></div>
+      <div class="chips">
+        ${main.map(id => chip(id, id, 'nfInst', nf.inst === id, withData.has(id))).join('')}
+        <select id="nfOther" class="chipsel${main.includes(nf.inst) ? '' : ' active'}">
+          <option value="">Další trhy…</option>
+          ${others.map(i => `<option value="${i.id}"${nf.inst === i.id ? ' selected' : ''}>${esc(i.name)}${withData.has(i.id) ? ' ●' : ''}</option>`).join('')}
+        </select>
+      </div>
+      <div class="hint">${esc(inst.name)} · ${inst.kind === 'fut' ? `1 bod = ${inst.pipValue} $ / kontrakt, tick ${inst.tick}` : `1 pip = ${inst.pipValue} $ / lot`} · nastaví se automaticky</div>
+      ${meta ? (instMetas.length > 1 ? `<label>Data<select id="nfData">${instMetas.map(m => `<option value="${m.id}"${m.id === nf.dataId ? ' selected' : ''}>${Util.tfName(m.baseSec)} · ${Util.fmtDate(m.from, false)} → ${Util.fmtDate(m.to, false)}</option>`).join('')}</select></label>` : '')
+        : `<div class="nodata">Pro ${inst.id} zatím nemáš data. <button class="btn" data-act="demoInst">Vygenerovat demo ${inst.id}</button> nebo importuj CSV dole v sekci Data.</div>`}
+
+      <div class="flabel">Velikost účtu <span class="req">*</span></div>
+      <div class="chips">
+        ${[10000, 50000, 100000, 250000].map(v => chip(v, '$' + v / 1000 + 'K', 'nfBal', !nf.custom && nf.bal === v)).join('')}
+        ${chip('c', 'Vlastní', 'nfCustom', nf.custom)}
+      </div>
+      ${nf.custom ? `<input id="nfBalCustom" type="number" min="1" step="any" value="${nf.bal}" placeholder="Velikost účtu v $">` : ''}
+
+      <label>Strategie
+        <input id="nfStrategy" list="nfStrategies" placeholder="Vyber strategii nebo napiš novou" value="${esc(nf.strategy)}">
+        <datalist id="nfStrategies">${strategies.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+
+      ${meta ? `<label>Začátek replaye (${Util.tzShort()})<input type="datetime-local" id="nfStart" value="${nf.start}" min="${Util.toInput(meta.from)}" max="${Util.toInput(meta.to)}"></label>
+      <div class="flabel">Konec session</div>
+      <div class="chips">
+        ${chip('auto', 'Automaticky', 'nfEnd', nf.endMode !== 'custom')}
+        ${chip('custom', 'Vlastní datum', 'nfEnd', nf.endMode === 'custom')}
+      </div>
+      ${nf.endMode === 'custom' ? `<input type="datetime-local" id="nfEndDate" value="${nf.end || Util.toInput(meta.to)}" min="${Util.toInput(meta.from)}">`
+        : `<div class="hint">Skončí s posledními dostupnými daty (teď ${Util.fmtDate(meta.to, false)}). Po aktualizaci dat jde pokračovat.</div>`}` : ''}
+      <button class="btn primary big" data-act="create"${meta ? '' : ' disabled'}>Vytvořit a spustit</button>`;
+  },
+  hideModal() { $('modalBg').classList.add('hidden'); },
+
+  async createSession() {
+    const nf = this.nf;
+    if (!nf.name.trim()) { nf.err = true; this.renderNewForm(); $('nfName').focus(); return; }
+    const meta = (this._metas || []).find(m => m.id === nf.dataId);
+    const inst = INSTRUMENTS.find(i => i.id === nf.inst);
+    if (!meta || !inst) { this.toast('Pro zvolený trh nejsou data', 'bad'); return; }
+    if (!(nf.bal > 0)) { this.toast('Zadej velikost účtu', 'bad'); return; }
+    if (!this.ds || this.ds.meta.id !== meta.id) this.ds = Data.build(meta, await DB.getBars(meta.id));
+    const t = Util.fromInput(nf.start || '');
+    let cur = isNaN(t) ? 0 : Data.lowerBound(this.ds.t, t);
+    cur = Math.max(0, Math.min(this.ds.n - 2, cur));
+    const tfs = Data.availableTFs(this.ds);
+    let endTime = null;
+    if (nf.endMode === 'custom') {
+      endTime = Util.fromInput(nf.end || '');
+      if (isNaN(endTime) || endTime <= this.ds.t[cur]) { this.toast('Konec musí být po začátku replaye', 'bad'); return; }
+    }
+    const s = {
+      id: 's' + Date.now().toString(36), name: nf.name.trim(), strategy: nf.strategy.trim(), datasetId: meta.id, symbol: inst.id,
+      cur, tf: (tfs.find(x => x.id === 'M15') || tfs[0]).id, startBalance: nf.bal, balance: nf.bal,
+      settings: { tick: inst.tick, pipSize: inst.pip, pipValue: inst.pipValue, spreadPips: inst.spread, commission: inst.commission, digits: inst.digits, step: inst.step, kind: inst.kind },
+      orders: [], positions: [], history: [], drawings: [], nextId: 1, created: Date.now(), updated: Date.now(),
+      startTime: this.ds.t[cur], endTime, timeSpent: 0, timeLog: {}, finished: false,
+    };
+    if (inst.kind === 'fut') { this.tk.sl = 20; this.tk.tp = 40; }
+    nf.name = ''; nf.err = false; nf.start = null; nf.end = null;
+    this.s = s; this.saveNow();
+    await this.openSession(s);
+  },
+
+  async importFiles(files) {
+    const st = $('imStatus');
+    try {
+      st.textContent = 'Načítám ' + files.length + ' soubor(ů)…';
+      await new Promise(r => setTimeout(r, 30));
+      const shift = parseFloat($('imShift').value) || 0;
+      const parts = []; let bad = 0;
+      for (const f of files) {
+        st.textContent = 'Zpracovávám ' + f.name + '…';
+        await new Promise(r => setTimeout(r, 10));
+        const p = Data.parseCSV(await f.text(), shift); bad += p.bad; parts.push(p);
+      }
+      const bars = Data.merge(parts);
+      const inst = $('imInst').value;
+      const meta = Data.makeMeta(files.map(f => f.name).join(', ').slice(0, 120), inst, bars);
+      meta.instrument = inst;
+      st.textContent = 'Ukládám…';
+      await DB.save(meta, bars);
+      this.toast(`Importováno ${meta.n.toLocaleString('cs-CZ')} barů (${Util.tfName(meta.baseSec)})${bad ? `, přeskočeno ${bad} řádků` : ''}`, 'good');
+      this.nf.inst = inst; this.nf.dataId = meta.id; this.nf.start = null;
+      await this.showSessions();
+    } catch (e) {
+      console.error(e); st.innerHTML = `<span class="neg">Chyba: ${esc(e.message)}</span>`;
+    }
+  },
+  /**
+   * Načte celou složku data: roční soubory SYM_M1_RRRR.csv (HistData) se po trzích spojí do jedné sady.
+   * Existující sada stejného trhu z ročních souborů se doplní (stejné id). Demo (syntetická) data
+   * stejného trhu se smažou a jejich session se přepojí na skutečná data.
+   */
+  async importFolder(files) {
+    const st = $('imStatus');
+    const tick = msg => { st.textContent = msg; return new Promise(r => setTimeout(r, 15)); };
+    try {
+      const groups = {};
+      for (const f of files) {
+        const m = f.name.match(/^([A-Z0-9]+)_M1_(\d{4})\.csv$/i);
+        if (m && getInstrument(m[1].toUpperCase())) (groups[m[1].toUpperCase()] = groups[m[1].toUpperCase()] || []).push(f);
+      }
+      const syms = Object.keys(groups);
+      if (!syms.length) { st.innerHTML = '<span class="neg">Ve složce nejsou soubory typu NQ_M1_2024.csv – spusť nejdřív „Stahnout dlouha data.bat“.</span>'; return; }
+      this.saveNow();
+      const metas = await DB.listMeta();
+      const sessions = this.loadSessions();
+      const report = [];
+      for (const sym of syms) {
+        const fl = groups[sym].sort((a, b) => a.name.localeCompare(b.name));
+        const parts = [];
+        for (const f of fl) { await tick(`${sym}: načítám ${f.name} (${parts.length + 1}/${fl.length})…`); parts.push(Data.parseCSV(await f.text(), 0)); }
+        await tick(`${sym}: spojuji ${fl.length} souborů…`);
+        const old = metas.find(m => m.src === 'histdata' && (m.instrument || m.symbol) === sym);
+        if (old) { const ob = await DB.getBars(old.id); if (ob) parts.unshift({ t: Array.from(ob.t), o: Array.from(ob.o), h: Array.from(ob.h), l: Array.from(ob.l), c: Array.from(ob.c) }); }
+        const bars = Data.merge(parts);
+        parts.length = 0;
+        const y = d => new Date(d * 1000).getUTCFullYear();
+        const meta = old || Data.makeMeta('', sym, bars);
+        Object.assign(meta, {
+          name: `${sym} index M1 (HistData) ${y(bars.t[0])}–${y(bars.t[bars.t.length - 1])}`, instrument: sym, src: 'histdata',
+          n: bars.t.length, from: bars.t[0], to: bars.t[bars.t.length - 1], price: bars.c[bars.c.length - 1],
+        });
+        await tick(`${sym}: ukládám ${meta.n.toLocaleString('cs-CZ')} barů…`);
+        await DB.save(meta, bars);
+        // demo data stejného trhu pryč, jejich session na skutečná data
+        for (const d of metas.filter(m => /^Demo /.test(m.name) && (m.instrument || m.symbol) === sym)) {
+          await DB.remove(d.id);
+          for (const s of sessions) if (s.datasetId === d.id) s.datasetId = meta.id;
+        }
+        report.push(`${sym}: ${meta.n.toLocaleString('cs-CZ')} barů, ${Util.fmtDate(meta.from, false)} → ${Util.fmtDate(meta.to, false)}`);
+        if (this.ds && this.ds.meta.id === meta.id) this.ds = Data.build(meta, bars);
+      }
+      this.saveSessions(sessions);
+      if (this.s) { const cur = sessions.find(s => s.id === this.s.id); if (cur && cur.datasetId !== this.s.datasetId) { this.ds = null; await this.openSession(cur); } }
+      this.toast('Načteno – ' + report.join(' · '), 'good');
+      await this.showSessions();
+      $('imStatus').textContent = '✓ ' + report.join(' · ');
+    } catch (e) { console.error(e); st.innerHTML = `<span class="neg">Chyba: ${esc(e.message)}</span>`; }
+  },
+
+  /** Přidá nová data do existující datové sady (stejné id → session dál fungují). */
+  async updateDataset(id, files) {
+    const st = $('imStatus');
+    try {
+      const meta = this._metas.find(m => m.id === id);
+      st.textContent = 'Načítám…';
+      await new Promise(r => setTimeout(r, 30));
+      const old = await DB.getBars(id);
+      const parts = [{ t: Array.from(old.t), o: Array.from(old.o), h: Array.from(old.h), l: Array.from(old.l), c: Array.from(old.c) }];
+      for (const f of files) parts.push(Data.parseCSV(await f.text(), 0));
+      const bars = Data.merge(parts);
+      const added = bars.t.length - meta.n;
+      Object.assign(meta, { n: bars.t.length, from: bars.t[0], to: bars.t[bars.t.length - 1], price: bars.c[bars.c.length - 1] });
+      await DB.save(meta, bars);
+      if (this.ds && this.ds.meta.id === id) {
+        this.saveNow();
+        this.ds = Data.build(meta, bars);
+        if (this.s && this.s.datasetId === id) { await this.openSession(this.s); await this.showSessions(); }
+      }
+      this.toast(`Data ${meta.symbol} aktualizována: +${added.toLocaleString('cs-CZ')} barů, nově do ${Util.fmtDate(meta.to)}`, 'good');
+      await this.showSessions();
+    } catch (e) { console.error(e); st.innerHTML = `<span class="neg">Chyba: ${esc(e.message)}</span>`; }
+  },
+  async makeDemo(instId) {
+    const inst = INSTRUMENTS.find(i => i.id === instId) || INSTRUMENTS[0];
+    if ($('imStatus')) $('imStatus').textContent = 'Generuji…';
+    await new Promise(r => setTimeout(r, 30));
+    const bars = Data.makeDemo(inst);
+    const meta = Data.makeMeta(`Demo ${inst.id} (syntetická data)`, inst.id, bars);
+    meta.instrument = inst.id;
+    await DB.save(meta, bars);
+    this.nf.inst = inst.id; this.nf.dataId = meta.id; this.nf.start = null;
+    await this.showSessions();
+  },
+
+  async modalAction(act, id) {
+    const list = this.loadSessions();
+    switch (act) {
+      case 'closeModal': this.hideModal(); break;
+      case 'open': {
+        const s = list.find(x => x.id === id);
+        try { this.saveNow(); await this.openSession(s); } catch (e) { this.toast(e.message, 'bad'); }
+        break;
+      }
+      case 'dupSession': {
+        const s = list.find(x => x.id === id); if (!s) break;
+        const c = JSON.parse(JSON.stringify(s)); c.id = 's' + Date.now().toString(36); c.name += ' (kopie)'; c.updated = Date.now();
+        list.push(c); this.saveSessions(list); this.showSessions(); break;
+      }
+      case 'delSession': {
+        const s = list.find(x => x.id === id);
+        if (!confirm(`Smazat session „${s.name}“ včetně historie obchodů?`)) break;
+        this.saveSessions(list.filter(x => x.id !== id));
+        if (this.s && this.s.id === id) { this.s = null; this.chart.setSource(null, -1, null, 5); }
+        this.showSessions(); break;
+      }
+      case 'delData': {
+        const used = list.filter(x => x.datasetId === id).length;
+        if (!confirm(`Smazat tato data?${used ? ` Používá je ${used} session – ty pak nepůjdou otevřít.` : ''}`)) break;
+        await DB.remove(id);
+        if (this.ds && this.ds.meta.id === id) { this.ds = null; this.s = null; this.chart.setSource(null, -1, null, 5); }
+        this.showSessions(); break;
+      }
+      case 'create': this.createSession(); break;
+      case 'demo': this.makeDemo($('imInst').value); break;
+      case 'demoInst': this.makeDemo(this.nf.inst); break;
+      case 'nfInst': this.nf.inst = id; this.renderNewForm(); break;
+      case 'nfBal': this.nf.bal = +id; this.nf.custom = false; this.renderNewForm(); break;
+      case 'nfEnd': this.nf.endMode = id; if (id === 'custom' && !this.nf.end) { const m = (this._metas || []).find(x => x.id === this.nf.dataId); if (m) this.nf.end = Util.toInput(m.to); } this.renderNewForm(); break;
+      case 'nfCustom': this.nf.custom = true; this.renderNewForm(); $('nfBalCustom').focus(); $('nfBalCustom').select(); break;
+    }
+  },
+
+  /* ---------- měnitelná velikost panelů ---------- */
+  initSplitters() {
+    const app = $('app');
+    let lay = {};
+    try { lay = JSON.parse(localStorage.getItem('fxr.layout') || '{}'); } catch { }
+    const apply = () => {
+      app.style.setProperty('--sideW', (lay.side || 260) + 'px');
+      app.style.setProperty('--bottomH', (lay.bottom || 210) + 'px');
+      app.classList.toggle('side-hidden', !!lay.sideHidden);
+      $('bottom').classList.toggle('collapsed', !!lay.bottomCollapsed);
+      $('btnCollapse').textContent = lay.bottomCollapsed ? '▴' : '▾';
+    };
+    const save = () => localStorage.setItem('fxr.layout', JSON.stringify(lay));
+    this.layout = lay; this.applyLayout = () => { apply(); save(); };
+    apply();
+    const drag = (el, cls, onMove) => {
+      el.addEventListener('mousedown', e => {
+        e.preventDefault();
+        el.classList.add('drag'); document.body.classList.add('resizing', cls);
+        const mv = ev => { onMove(ev); apply(); };
+        const up = () => {
+          window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
+          el.classList.remove('drag'); document.body.classList.remove('resizing', cls);
+          save(); if (this.tab === 'stats') this.drawEquity();
+        };
+        window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+      });
+    };
+    drag($('splitSide'), 'col', e => {
+      lay.sideHidden = false;
+      lay.side = Math.round(Math.max(200, Math.min(window.innerWidth * 0.6, window.innerWidth - e.clientX - 2)));
+    });
+    drag($('splitBottom'), 'row', e => {
+      const h = window.innerHeight - e.clientY - 2;
+      lay.bottomCollapsed = h < 60;
+      lay.bottom = Math.round(Math.max(80, Math.min(window.innerHeight * 0.75, h)));
+    });
+    $('splitSide').addEventListener('dblclick', () => { lay.sideHidden = !lay.sideHidden; this.applyLayout(); });
+    $('splitBottom').addEventListener('dblclick', () => { lay.bottomCollapsed = !lay.bottomCollapsed; this.applyLayout(); });
+  },
+
+  /* ---------- toast ---------- */
+  toast(msg, kind = '') {
+    const el = document.createElement('div');
+    el.className = 'toast ' + kind; el.textContent = msg;
+    $('toasts').appendChild(el);
+    while ($('toasts').children.length > 5) $('toasts').firstChild.remove();
+    setTimeout(() => el.classList.add('out'), 3200);
+    setTimeout(() => el.remove(), 3700);
+  },
+
+  /* ---------- události ---------- */
+  bindUI() {
+    $('btnSessions').onclick = () => this.showDash('overview');
+    $('tfButtons').onclick = e => { const b = e.target.closest('[data-tf]'); if (b && this.s) this.setTF(b.dataset.tf); };
+    $('btnPlay').onclick = () => this.togglePlay();
+    $('btnStep').onclick = () => this.step('tf');
+    $('btnStepBase').onclick = () => this.step('base');
+    $('speed').onchange = () => { if (this.playing) this.play(); };
+    $('btnSkip').onclick = e => { e.stopPropagation(); this.toggleSkipMenu(); };
+    $('skipMenu').onclick = e => {
+      if (e.target.id === 'btnJump') return this.jump();
+      const b = e.target.closest('.mi'); if (!b || b.disabled) return;
+      this.toggleSkipMenu(false);
+      if (b.dataset.end) { if (confirm('Ukončit session? Otevřené pozice se zavřou za trh a čekající příkazy se zruší.')) this.finishSession(true); return; }
+      if (b.dataset.skip != null) this.skipToTime(this._skipC[+b.dataset.skip], this.SKIPS[+b.dataset.skip].label);
+      else this.skipToTime(this._skipRel[+b.dataset.rel], b.querySelector('span').textContent);
+    };
+    $('skipMenu').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'jumpDate') this.jump(); });
+    document.addEventListener('mousedown', e => {
+      if (!e.target.closest('#skipMenu, #btnSkip')) this.toggleSkipMenu(false);
+      if (!e.target.closest('#chartMenu')) this.hideChartMenu();
+    });
+    $('chartMenu').onclick = e => {
+      const b = e.target.closest('.mi'); if (!b || b.disabled) return;
+      const fn = this._menuActs[+b.dataset.i]; this.hideChartMenu(); fn && fn();
+    };
+    window.addEventListener('blur', () => this.hideChartMenu());
+    window.addEventListener('resize', () => this.hideChartMenu());
+    $('tzSel').innerHTML = Util.TZS.map(z => `<option value="${z.id}"${z.id === Util.TZ ? ' selected' : ''}>${z.short} · ${z.name}</option>`).join('');
+    $('tzSel').onchange = e => this.setTZ(e.target.value);
+
+    $('tools').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.tool) this.chart.setTool(b.dataset.tool);
+      else if (b.id === 'btnMagnet') { this.chart.magnet = !this.chart.magnet; b.classList.toggle('active', this.chart.magnet); }
+      else if (b.id === 'btnClearDrawings') { if (this.s && this.s.drawings.length && confirm('Smazat všechny kresby?')) { this.s.drawings = []; this.chart.selected = null; this.onDrawingsChanged(); } }
+      else if (b.id === 'btnAutoScale') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
+      else if (b.id === 'btnResetView') this.chart.resetView();
+    };
+
+    // tiket
+    const tk = this.tk;
+    const upd = () => { tk.src = null; this.updateTicket(); this.chart.requestRender(); };
+    const show = () => { tk.preview = true; };
+    $('tkBuy').onclick = () => { show(); if (tk.side !== 'buy') { tk.lock = null; tk.side = 'buy'; if (tk.type !== 'market') this.defaultEntry(); } upd(); };
+    $('tkSell').onclick = () => { show(); if (tk.side !== 'sell') { tk.lock = null; tk.side = 'sell'; if (tk.type !== 'market') this.defaultEntry(); } upd(); };
+    $('tkType').onclick = e => {
+      const b = e.target.closest('[data-v]'); if (!b || !this.s) return;
+      // opětovný klik na aktivní typ = skrýt / zobrazit náhled na grafu
+      if (tk.type === b.dataset.v) { tk.preview = !tk.preview; upd(); return; }
+      tk.type = b.dataset.v; tk.preview = true; if (tk.type !== 'market') this.defaultEntry(); upd();
+    };
+    $('tkSizeMode').onclick = e => {
+      const b = e.target.closest('[data-v]'); if (!b || !this.s || tk.sizeMode === b.dataset.v) return;
+      const lots = this.ticketLots();
+      tk.sizeMode = b.dataset.v; tk.size = tk.sizeMode === 'lots' ? (lots || this.lotStep()) : 1;
+      this.applyUnits();
+      $('tkSize').value = tk.size; upd();
+    };
+    $('tkEntry').oninput = e => { show(); const v = parseFloat(e.target.value); if (!isNaN(v)) { tk.entry = v; upd(); } };
+    $('tkSl').oninput = e => { show(); this.unlockLevels(); tk.sl = parseFloat(e.target.value) || 0; upd(); };
+    $('tkTp').oninput = e => { show(); this.unlockLevels(); tk.tp = parseFloat(e.target.value) || 0; upd(); };
+    $('tkSize').oninput = e => { show(); tk.size = parseFloat(e.target.value) || 0; upd(); };
+    $('tkSlOn').onchange = e => { tk.slOn = e.target.checked; upd(); };
+    $('tkTpOn').onchange = e => { tk.tpOn = e.target.checked; upd(); };
+    $('tkPreview').onchange = e => { tk.preview = e.target.checked; upd(); };
+    $('tkSubmit').onclick = () => this.submitTicket();
+    $('tkSrc').onclick = e => { if (e.target.closest('.unlock')) { this.unlockLevels(); this.updateTicket(); this.chart.requestRender(); } };
+    $('btnCloseAll').onclick = () => { if (this.s && this.s.positions.length && confirm('Zavřít všechny pozice za trh?')) this.closeAll(); };
+
+    // spodní panel
+    $('tabs').onclick = e => {
+      if (e.target.closest('#btnCollapse')) { this.layout.bottomCollapsed = !this.layout.bottomCollapsed; this.applyLayout(); return; }
+      const b = e.target.closest('[data-tab]'); if (b) { this.tab = b.dataset.tab; if (this.layout.bottomCollapsed) { this.layout.bottomCollapsed = false; this.applyLayout(); } this.renderTab(); }
+    };
+    $('tabContent').onclick = e => {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const id = +b.dataset.id;
+      if (b.dataset.act === 'close') this.closeManual(id);
+      if (b.dataset.act === 'be') this.breakEven(id);
+      if (b.dataset.act === 'cancel') this.cancelOrder(id);
+      if (b.dataset.act === 'export') this.exportCSV();
+      if (b.dataset.act === 'analytics') this.showDash('analytics', this.s.id);
+    };
+    $('tabContent').addEventListener('change', e => {
+      const el = e.target; if (!el.dataset.field && !el.dataset.hist) return;
+      if (el.dataset.hist) { const x = this.s.history.find(h => h.id === +el.dataset.hist); if (x) x.note = el.value; this.scheduleSave(); return; }
+      const v = el.value.trim() === '' ? null : parseFloat(el.value.replace(',', '.'));
+      const obj = el.dataset.pos ? this.s.positions.find(p => p.id === +el.dataset.pos) : this.s.orders.find(o => o.id === +el.dataset.ord);
+      if (!obj) return;
+      if (el.dataset.field === 'price' && v == null) return;
+      obj[el.dataset.field] = v == null || isNaN(v) ? null : this.rp(v);
+      el.blur(); this.refresh(); this.scheduleSave();
+    });
+    $('tabContent').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+
+    // modal
+    $('modal').onclick = e => { const b = e.target.closest('[data-act]'); if (b) this.modalAction(b.dataset.act, b.dataset.id); };
+    $('modal').addEventListener('change', e => {
+      if (e.target.id === 'imFile' && e.target.files.length) this.importFiles([...e.target.files]);
+      if (e.target.id === 'imFolder' && e.target.files.length) this.importFolder([...e.target.files]);
+      if (e.target.classList.contains('upFile') && e.target.files.length) this.updateDataset(e.target.dataset.id, [...e.target.files]);
+      if (e.target.id === 'nfData') { this.nf.dataId = e.target.value; this.nf.start = null; this.renderNewForm(); }
+      if (e.target.id === 'nfOther' && e.target.value) { this.nf.inst = e.target.value; this.renderNewForm(); }
+      if (e.target.id === 'imInst') this.nf.inst = e.target.value;
+    });
+    $('modal').addEventListener('input', e => {
+      const nf = this.nf, id = e.target.id;
+      if (id === 'nfName') { nf.name = e.target.value; if (nf.err && nf.name.trim()) { nf.err = false; e.target.classList.remove('invalid'); const m = e.target.closest('.form').querySelector('.errmsg'); if (m) m.remove(); } }
+      if (id === 'nfStrategy') nf.strategy = e.target.value;
+      if (id === 'nfBalCustom') nf.bal = parseFloat(e.target.value) || 0;
+      if (id === 'nfStart') nf.start = e.target.value;
+      if (id === 'nfEndDate') nf.end = e.target.value;
+    });
+    $('modal').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.closest('#newForm') && e.target.tagName === 'INPUT') this.createSession(); });
+    $('modalBg').onclick = e => { if (e.target === $('modalBg') && (this.s || !this.dashHidden())) this.hideModal(); };
+
+    // klávesnice
+    document.addEventListener('keydown', e => {
+      if (e.target.matches('input, select, textarea')) return;
+      if (!$('modalBg').classList.contains('hidden')) { if (e.key === 'Escape' && (this.s || !this.dashHidden())) this.hideModal(); return; }
+      if (!this.dashHidden()) { if (e.key === 'Escape' && this.s) this.dashAction('back'); return; }
+      if (!this.s) return;
+      const tools = { v: 'cursor', h: 'hline', t: 'trend', r: 'ray', b: 'rect', f: 'fib', l: 'long', s: 'short' };
+      if (e.key === 'ArrowRight') { e.preventDefault(); this.step(e.shiftKey ? 'base' : 'tf'); }
+      else if (e.key === ' ') { e.preventDefault(); this.togglePlay(); }
+      else if (e.key === 'Delete' || e.key === 'Backspace') { this.chart.deleteSelected(); }
+      else if (e.key === 'Escape' && !$('chartMenu').classList.contains('hidden')) this.hideChartMenu();
+      else if (e.key === 'Escape' && !$('skipMenu').classList.contains('hidden')) this.toggleSkipMenu(false);
+      else if (e.altKey && e.code === 'KeyR') { e.preventDefault(); this.chart.resetView(); }
+      else if (e.altKey && e.shiftKey && (e.code === 'KeyB' || e.code === 'KeyS') && this.chart.mouse) {
+        e.preventDefault();
+        const p = this.chart.priceAt(this.chart.mouse.y), inst = getInstrument(this.s.symbol), tick = this.s.settings.tick || (inst && inst.tick) || 0;
+        const pr = tick ? this.rp(Math.round(p / tick) * tick) : this.rp(p), side = e.code === 'KeyB' ? 'buy' : 'sell';
+        const type = side === 'buy' ? (pr < this.ask() ? 'limit' : 'stop') : (pr > this.bid() ? 'limit' : 'stop');
+        this.quickOrder(side, type, pr, this.ticketLots() || this.lotStep());
+      }
+      else if (e.key === 'Escape') { this.chart.setTool('cursor'); if (this.chart.selected) { this.chart.selected = null; this.onSelectDrawing(null); } else if (this.tk.lock) this.unlockLevels(); this.updateTicket(); this.chart.requestRender(); }
+      else if (e.ctrlKey || e.altKey || e.metaKey) return;
+      else if (tools[e.key.toLowerCase()]) this.chart.setTool(tools[e.key.toLowerCase()]);
+      else if (e.key.toLowerCase() === 'a') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
+      else if (e.key.toLowerCase() === 'm') $('btnMagnet').click();
+      else if (/^[1-8]$/.test(e.key)) { const b = $('tfButtons').children[+e.key - 1]; if (b) this.setTF(b.dataset.tf); }
+    });
+    // tlačítka po kliknutí ztratí fokus (aby mezerník nespouštěl poslední kliknuté tlačítko)
+    document.addEventListener('mouseup', () => { const a = document.activeElement; if (a && a.tagName === 'BUTTON') a.blur(); });
+    window.addEventListener('beforeunload', () => this.saveNow());
+    this.initSplitters();
+    window.addEventListener('resize', () => { if (this.tab === 'stats') this.drawEquity(); });
+  },
+};
+

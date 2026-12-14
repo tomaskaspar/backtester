@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<title>FX Backtester (lokální)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/style.css?v=17">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">◆ Backtester</div>
+    <button id="btnSessions" class="btn" title="Přehled, session a statistiky">⌂ Přehled</button>
+    <div class="symbox"><b id="symLabel">—</b><small id="sessName"></small></div>
+    <div class="tfs" id="tfButtons"></div>
+    <div class="divider"></div>
+    <button id="btnPlay" class="btn icon" title="Přehrát / pauza (mezerník)">▶</button>
+    <button id="btnStep" class="btn" title="Další svíčka aktuálního TF (→)"><span class="t">Další svíčka </span>⏵</button>
+    <button id="btnStepBase" class="btn" title="Posun o 1 základní bar, např. M1 (Shift + →)">+1 bar</button>
+    <label class="lbl"><span class="lbltxt">Rychlost</span>
+      <select id="speed">
+        <option value="0.5">0.5×/s</option><option value="1">1×/s</option><option value="2" selected>2×/s</option>
+        <option value="4">4×/s</option><option value="8">8×/s</option><option value="16">16×/s</option><option value="30">30×/s</option>
+      </select>
+    </label>
+    <div class="divider"></div>
+    <div class="skipwrap">
+      <button id="btnSkip" class="btn" title="Přeskočit na začátek seance / den / datum (příkazy se cestou normálně vyhodnocují)">⏩ Skok ▾</button>
+      <div id="skipMenu" class="dropdown hidden"></div>
+    </div>
+    <div class="spacer"></div>
+    <div id="sessBadges" class="badges"></div>
+    <div class="clock">
+      <div class="curtime" id="curTime"></div>
+      <select id="tzSel" title="Časové pásmo zobrazení"></select>
+    </div>
+    <div id="progressBar"><div id="progress"></div></div>
+  </header>
+
+  <div id="main">
+    <nav id="tools">
+      <button data-tool="cursor" class="active" title="Kurzor (V)">↖</button>
+      <button data-tool="hline" title="Horizontální čára (H)">—</button>
+      <button data-tool="trend" title="Trendová čára (T)">╱</button>
+      <button data-tool="ray" title="Paprsek (R)">↗</button>
+      <button data-tool="rect" title="Obdélník / zóna (B)">▭</button>
+      <button data-tool="fib" title="Fibonacci retracement (F)">ƒ</button>
+      <button data-tool="long" class="tl-long" title="Long pozice (L)">▲</button>
+      <button data-tool="short" class="tl-short" title="Short pozice (S)">▼</button>
+      <div class="tsep"></div>
+      <button id="btnMagnet" title="Magnet – přichytávání k OHLC (M)">🧲</button>
+      <button id="btnAutoScale" class="active" title="Auto měřítko ceny (A) – nebo dvojklik na cenovou osu">A</button>
+      <button id="btnResetView" title="Reset pohledu">⟲</button>
+      <div class="tsep"></div>
+      <button id="btnClearDrawings" title="Smazat všechny kresby">🗑</button>
+    </nav>
+
+    <div id="chartWrap"></div>
+    <div class="vsplit" id="splitSide" title="Táhni pro změnu šířky · dvojklik = skrýt/zobrazit"></div>
+
+    <aside id="side">
+      <div class="panel ticket">
+        <div id="tkSrc" class="tksrc hidden"></div>
+        <div class="sideSel">
+          <button id="tkSell" class="sell"><span>PRODAT</span><b id="tkBid">—</b></button>
+          <button id="tkBuy" class="buy active"><span>KOUPIT</span><b id="tkAsk">—</b></button>
+        </div>
+        <div class="seg" id="tkType"><button data-v="market" class="active">Market</button><button data-v="limit">Limit</button><button data-v="stop">Stop</button></div>
+        <div class="row" id="rowEntry"><label>Vstupní cena</label><input id="tkEntry" type="number" step="any"></div>
+        <div class="row"><label><input type="checkbox" id="tkSlOn" checked> <span>Stop loss (<span class="unit">pips</span>)</span></label><input id="tkSl" type="number" step="0.1" min="0" value="20"></div>
+        <div class="hint r" id="tkSlPrice"></div>
+        <div class="row"><label><input type="checkbox" id="tkTpOn" checked> <span>Take profit (<span class="unit">pips</span>)</span></label><input id="tkTp" type="number" step="0.1" min="0" value="40"></div>
+        <div class="hint r" id="tkTpPrice"></div>
+        <div class="seg small" id="tkSizeMode"><button data-v="risk" class="active">Riziko %</button><button data-v="lots" id="tkLotsBtn">Loty</button></div>
+        <div class="row"><label id="tkSizeLbl">Riziko (% účtu)</label><input id="tkSize" type="number" step="0.1" min="0" value="1"></div>
+        <div class="summary" id="tkSummary"></div>
+        <label class="chk"><input type="checkbox" id="tkPreview" checked> Náhled na grafu (čáry jde táhnout)</label>
+        <button id="tkSubmit" class="submit buy">Koupit</button>
+      </div>
+      <div class="panel account">
+        <div class="kv"><span>Zůstatek</span><b id="acBal">—</b></div>
+        <div class="kv"><span>Equity</span><b id="acEq">—</b></div>
+        <div class="kv"><span>Otevřený P/L</span><b id="acFl">—</b></div>
+        <div class="kv"><span>Čistý výsledek</span><b id="acNet">—</b></div>
+        <button id="btnCloseAll" class="btn full">Zavřít všechny pozice</button>
+      </div>
+      <div class="panel keys">
+        <b>Zkratky</b>
+        <div><kbd>→</kbd> další svíčka · <kbd>Shift</kbd>+<kbd>→</kbd> +1 bar</div>
+        <div><kbd>Mezerník</kbd> play/pauza · <kbd>1</kbd>–<kbd>8</kbd> timeframe</div>
+        <div><kbd>H</kbd> <kbd>T</kbd> <kbd>R</kbd> <kbd>B</kbd> <kbd>F</kbd> kreslení · <kbd>Del</kbd> smazat</div>
+        <div>Kolečko = zoom · táhni osu = měřítko</div>
+      </div>
+    </aside>
+  </div>
+
+  <div class="hsplit" id="splitBottom" title="Táhni pro změnu výšky · dvojklik = sbalit/rozbalit"></div>
+  <section id="bottom">
+    <div id="tabs" class="tabs">
+      <button data-tab="positions" class="active">Pozice <span class="cnt" id="cntPos"></span></button>
+      <button data-tab="orders">Čekající příkazy <span class="cnt" id="cntOrd"></span></button>
+      <button data-tab="history">Historie <span class="cnt" id="cntHist"></span></button>
+      <button data-tab="stats">Statistiky</button>
+      <div class="grow"></div>
+      <button id="btnCollapse" title="Sbalit / rozbalit panel">▾</button>
+    </div>
+    <div id="tabContent"></div>
+  </section>
+</div>
+
+<div id="dash" class="hidden"></div>
+<div id="modalBg" class="hidden"><div id="modal"></div></div>
+<div id="chartMenu" class="dropdown ctxmenu hidden"></div>
+<div id="toasts"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="js/firebase-config.js?v=17"></script>
+<script src="js/data.js?v=17"></script>
+<script src="js/chart.js?v=17"></script>
+<script src="js/app.js?v=17"></script>
+<script src="js/stats.js?v=17"></script>
+<script src="js/charts.js?v=17"></script>
+<script src="js/dashboard.js?v=17"></script>
+<script src="js/cloud.js?v=17"></script>
+<script>App.init();</script>
+</body>
+</html>

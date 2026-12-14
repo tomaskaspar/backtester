@@ -1,0 +1,6 @@
+# svíčky se do repa nenahrávají (velké, cizí data) – na každém PC se stáhnou / načtou ze složky data
+data/*.csv
+data/*.zip
+.claude/
+__pycache__/
+*.pyc
