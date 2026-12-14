@@ -2,8 +2,8 @@
 /* ===== Svíčkový graf na canvasu: posun, zoom, crosshair, kreslení, čáry příkazů ===== */
 
 const COL = {
-  bg: '#131722', grid: '#1c2030', text: '#8a8f9c', axisLine: '#2a2e39',
-  up: '#26a69a', down: '#ef5350', cross: '#6b7280', tag: '#363a45',
+  bg: '#0b0e14', grid: '#151a23', text: '#7d8799', axisLine: '#212835',
+  up: '#26a69a', down: '#ef5350', cross: '#6b7280', tag: '#2a3140',
 };
 const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_COL = ['#9e9e9e', '#ef5350', '#ff9800', '#4caf50', '#26a69a', '#2196f3', '#9e9e9e'];
@@ -121,7 +121,7 @@ class Chart {
     const pw = this.plotW, ph = this.plotH;
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     c.fillStyle = COL.bg; c.fillRect(0, 0, W, H);
-    c.font = '11px "Segoe UI", Roboto, sans-serif'; c.textBaseline = 'middle';
+    c.font = '11px Inter, "Segoe UI", sans-serif'; c.textBaseline = 'middle';
     if (!this.tf || this.k < 0) {
       c.fillStyle = COL.text; c.textAlign = 'center';
       c.fillText('Otevři nebo vytvoř session (tlačítko ☰ Session vlevo nahoře)', W / 2, H / 2);
@@ -263,13 +263,13 @@ class Chart {
       ['L ', COL.text], [this.fp(b.l) + '  ', col], ['C ', COL.text], [this.fp(b.c) + '  ', col],
       [(chg >= 0 ? '+' : '') + chg.toFixed(2) + '%', col],
     ];
-    c.font = '12px "Segoe UI", Roboto, sans-serif'; c.textAlign = 'left';
+    c.font = '12px Inter, "Segoe UI", sans-serif'; c.textAlign = 'left';
     let x = 10;
     for (const [t, cl] of parts) { c.fillStyle = cl; c.fillText(t, x, 14); x += c.measureText(t).width; }
     if (i === this.k && this.tf.start) {
       c.fillStyle = COL.text; c.fillText('  (tvoří se)', x, 14);
     }
-    c.font = '11px "Segoe UI", Roboto, sans-serif';
+    c.font = '11px Inter, "Segoe UI", sans-serif';
   }
 
   drawLines(c, lines) {

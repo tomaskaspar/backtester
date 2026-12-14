@@ -2,7 +2,7 @@
 /* ===== Malé SVG grafy pro přehled a analytiku (vrací HTML/SVG řetězce) ===== */
 
 const Charts = {
-  C: { blue: '#338ced', orange: '#e76624', aqua: '#00a888', up: '#26a69a', down: '#ef5350', grid: '#262a36', axis: '#8a8f9c', surface: '#131722', track: '#262a36' },
+  C: { blue: '#338ced', orange: '#e76624', aqua: '#00a888', up: '#26a69a', down: '#ef5350', grid: '#1d2430', axis: '#8590a3', surface: '#11151d', track: '#1d2430' },
 
   attr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); },
   tip(t) { return t ? ` data-tip="${Charts.attr(t)}"` : ''; },
