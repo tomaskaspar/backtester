@@ -121,6 +121,7 @@ const App = {
     this.buildTfButtons();
     this.chart.selected = null; this.chart.creating = null; this.chart.off = 10; this.chart.auto = true;
     $('symLabel').textContent = s.symbol;
+    $('tkSym').textContent = s.symbol;
     $('sessName').textContent = s.name + (s.strategy ? ' · ' + s.strategy : '');
     this.applyUnits();
     this.tk.entry = null; this.tk.type = 'market';
@@ -141,6 +142,7 @@ const App = {
     this.tfd = Data.getTF(this.ds, id);
     this.s.tf = id;
     for (const b of $('tfButtons').children) b.classList.toggle('active', b.dataset.tf === id);
+    $('tfBtn').textContent = id;
     this.refresh();
     this.scheduleSave();
   },
@@ -311,8 +313,8 @@ const App = {
     if (show) {
       this.renderSkipMenu();
       const r = $('btnSkip').getBoundingClientRect();
-      menu.style.top = (r.bottom + 4) + 'px';
       menu.classList.remove('hidden');
+      menu.style.top = (r.bottom + menu.offsetHeight + 8 > window.innerHeight ? Math.max(4, r.top - menu.offsetHeight - 6) : r.bottom + 4) + 'px';
       menu.style.left = Math.max(4, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
     } else menu.classList.add('hidden');
   },
@@ -590,9 +592,57 @@ const App = {
   },
   /** Zruší držení pevných úrovní SL/TP – zůstanou aktuální vzdálenosti v bodech. */
   unlockLevels() { if (this.tk.lock) { this.ticketLevels(); this.tk.lock = null; } },
+  /** Tlačítko „Zadat příkaz +“ na Long/Short nákresu: otevře panel příkazu s vstupem, SL a TP z nákresu. */
+  placeFromPosTool(d, quiet) {
+    if (!this.s || !this.isPosTool(d)) return;
+    const tk = this.tk; tk.placed = d.id;
+    tk.lock = null; this.loadFromPosTool(d);
+    tk.src = null; tk.preview = true;
+    // SL/TP drží přesně nakreslené úrovně (i když se vstup za trh posune)
+    tk.lock = { sl: this.rt(d.sl), tp: this.rt(d.tp) };
+    if (quiet) { this.updateTicket(); return; }
+    this.showOrderPanel(true);
+    this.updateTicket(); this.chart.requestRender();
+    const lv = this.ticketLevels(), dg = this.digits();
+    this.toast(`Převzato z nákresu: ${tk.type === 'market' ? 'za trh' : tk.type.toUpperCase() + ' @ ' + lv.entry.toFixed(dg)} · SL ${lv.sl.toFixed(dg)} · TP ${lv.tp.toFixed(dg)} – potvrď „${$('tkSubmit').textContent}“`, 'info');
+    $('tkSubmit').focus();
+  },
+  showOrderPanel(show) {
+    if (!this.layout) return;
+    this.layout.sideHidden = show === undefined ? !this.layout.sideHidden : !show;
+    this.applyLayout();
+    requestAnimationFrame(() => { this.chart.resize && this.chart.resize(); this.chart.requestRender(); });
+  },
+  showBottom(tab) {
+    const lay = this.layout;
+    if (tab && (lay.bottomCollapsed || this.tab !== tab)) { lay.bottomCollapsed = false; this.tab = tab; }
+    else lay.bottomCollapsed = !lay.bottomCollapsed;
+    this.applyLayout(); this.renderTab();
+    requestAnimationFrame(() => { this.chart.resize && this.chart.resize(); this.chart.requestRender(); if (this.tab === 'stats') this.drawEquity && this.drawEquity(); });
+  },
+  /** Rozsah zobrazení jako 1D / 5D / 1M … – nastaví šířku svíček, aby se období vešlo do grafu. */
+  setRange(r) {
+    if (!this.s || !this.tfd) return;
+    const ch = this.chart, tfSec = (this.tfd.sec || Data.tfSeconds && Data.tfSeconds(this.s.tf) || 60);
+    const days = { '1D': 1, '5D': 5, '1M': 30, '3M': 91, '6M': 182, '1Y': 365 }[r];
+    const bars = r === 'ALL' ? ch.k + 1 : Math.max(10, Math.round(days * 86400 / tfSec * (this.isFut() ? 23 / 24 : 1) * 5 / 7));
+    ch.bw = Math.max(1.5, Math.min(60, (ch.plotW - 40) / Math.max(10, bars)));
+    ch.off = 3; ch.auto = true; this.onAutoChanged(); ch.syncPeer && ch.syncPeer(); ch.requestRender();
+  },
+  quickTrade(side) {
+    if (!this.s) return;
+    const q = parseFloat($('qQty').value);
+    if (!(q > 0)) { this.toast('Zadej počet kontraktů / lotů', 'bad'); return; }
+    const tk = this.tk, keep = { side: tk.side, type: tk.type, sizeMode: tk.sizeMode, size: tk.size, lock: tk.lock, entry: tk.entry };
+    tk.side = side; tk.type = 'market'; tk.sizeMode = 'lots'; tk.size = q; tk.lock = null; tk.entry = null;
+    this.submitTicket();
+    Object.assign(tk, { sizeMode: keep.sizeMode, size: keep.size });
+    this.applyUnits && this.applyUnits(); this.updateTicket();
+  },
   onSelectDrawing(d) {
     const tk = this.tk;
-    if (this.isPosTool(d)) { tk.lock = null; this.loadFromPosTool(d); return; }
+    if (this.isPosTool(d)) return; // hodnoty se převezmou až tlačítkem „Zadat příkaz +“
+    tk.placed = null;
     if (!tk.src) return;
     // kliknutí mimo nákres: vstup za aktuální cenu, SL a TP zůstanou na nakreslených úrovních
     const old = this.s.drawings.find(x => x.id === tk.src);
@@ -667,6 +717,7 @@ const App = {
       if (risk && rew) html += `<div><span>R:R</span><b>1 : ${(rew / risk).toFixed(2)}</b></div>`;
     } else html = `<div class="muted">${tk.sizeMode === 'risk' ? 'Nastav SL pro výpočet velikosti' : 'Zadej loty'}</div>`;
     $('tkSummary').innerHTML = html;
+    for (const b of $('tkRiskChips').children) b.classList.toggle('active', tk.sizeMode === 'risk' && +b.dataset.v === +tk.size);
     const sub = $('tkSubmit');
     const verb = tk.side === 'buy' ? 'Koupit' : 'Prodat';
     sub.textContent = tk.type === 'market' ? `${verb} ${lots ? this.fmtLots(lots) + ' ' + this.sizeWord() : ''} za trh` : `${verb} ${tk.type.toUpperCase()} @ ${lv.entry.toFixed(d)}`;
@@ -799,7 +850,8 @@ const App = {
   },
   onDrawingsChanged() {
     const d = this.chart.selected;
-    if (this.isPosTool(d)) this.loadFromPosTool(d);
+    // nákres, ze kterého byl zadán příkaz: posunutí/úprava průběžně přepíše hodnoty v panelu
+    if (this.isPosTool(d) && this.tk.placed === d.id) this.placeFromPosTool(d, true);
     this.chart.requestRender(); this.scheduleSave();
   },
   onToolChanged(t) { for (const b of document.querySelectorAll('#tools [data-tool], #favBtns [data-tool]')) b.classList.toggle('active', b.dataset.tool === t); if (this.chart) this.chart.requestRender(); },
@@ -964,6 +1016,8 @@ const App = {
     $('acNet').textContent = `${Util.smoney(net)} (${(net / s.startBalance * 100).toFixed(2)} %)`;
     $('acNet').className = net > 0 ? 'pos' : net < 0 ? 'neg' : '';
     $('cntPos').textContent = s.positions.length || '';
+    $('cntPos2').textContent = (s.positions.length + s.orders.length) || '';
+    $('acPill').textContent = Util.money(eq);
     $('cntOrd').textContent = s.orders.length || '';
     $('cntHist').textContent = s.history.length || '';
   },
@@ -1460,8 +1514,11 @@ const App = {
       app.style.setProperty('--sideW', (lay.side || 260) + 'px');
       app.style.setProperty('--bottomH', (lay.bottom || 210) + 'px');
       app.classList.toggle('side-hidden', !!lay.sideHidden);
-      $('bottom').classList.toggle('collapsed', !!lay.bottomCollapsed);
-      $('btnCollapse').textContent = lay.bottomCollapsed ? '▴' : '▾';
+      $('chartCol').classList.toggle('nobottom', !!lay.bottomCollapsed);
+      $('railOrder').classList.toggle('on', !lay.sideHidden);
+      $('btnPositions').classList.toggle('on', !lay.bottomCollapsed);
+      $('railPos').classList.toggle('on', !lay.bottomCollapsed && this.tab !== 'stats');
+      $('railStats').classList.toggle('on', !lay.bottomCollapsed && this.tab === 'stats');
     };
     const save = () => localStorage.setItem('fxr.layout', JSON.stringify(lay));
     this.layout = lay; this.applyLayout = () => { apply(); save(); };
@@ -1484,11 +1541,11 @@ const App = {
       lay.side = Math.round(Math.max(200, Math.min(window.innerWidth * 0.6, window.innerWidth - e.clientX - 2)));
     });
     drag($('splitBottom'), 'row', e => {
-      const h = window.innerHeight - e.clientY - 2;
+      const h = $('rangeBar').getBoundingClientRect().top - e.clientY - 2;
       lay.bottomCollapsed = h < 60;
       lay.bottom = Math.round(Math.max(80, Math.min(window.innerHeight * 0.75, h)));
     });
-    $('splitSide').addEventListener('dblclick', () => { lay.sideHidden = !lay.sideHidden; this.applyLayout(); });
+    $('splitSide').addEventListener('dblclick', () => this.showOrderPanel(false));
     $('splitBottom').addEventListener('dblclick', () => { lay.bottomCollapsed = !lay.bottomCollapsed; this.applyLayout(); });
   },
 
@@ -1505,7 +1562,29 @@ const App = {
   /* ---------- události ---------- */
   bindUI() {
     $('btnSessions').onclick = () => this.showDash('overview');
-    $('tfButtons').onclick = e => { const b = e.target.closest('[data-tf]'); if (b && this.s) this.setTF(b.dataset.tf); };
+    $('railDash').onclick = () => this.showDash('overview');
+    $('railOrder').onclick = () => this.showOrderPanel();
+    $('btnSideClose').onclick = () => this.showOrderPanel(false);
+    $('railPos').onclick = () => this.showBottom(this.tab === 'stats' ? 'positions' : this.tab);
+    $('railStats').onclick = () => this.showBottom('stats');
+    $('btnPositions').onclick = () => this.showBottom(this.tab === 'stats' ? 'positions' : this.tab);
+    $('btnSplit').onclick = e => { e.stopPropagation(); const r = $('btnSplit').getBoundingClientRect(); setTimeout(() => this.showMenu(this.splitItems(), r.left - 150, r.bottom + 6), 0); };
+    $('btnFull').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); };
+    $('btnAutoScale').onclick = () => { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); };
+    $('ranges').onclick = e => { const b = e.target.closest('[data-r]'); if (b) this.setRange(b.dataset.r); };
+    $('qBuy').onclick = () => this.quickTrade('buy');
+    $('qSell').onclick = () => this.quickTrade('sell');
+    $('tkRiskChips').onclick = e => {
+      const b = e.target.closest('[data-v]'); if (!b || !this.s) return;
+      if (this.tk.sizeMode !== 'risk') { this.tk.sizeMode = 'risk'; this.applyUnits && this.applyUnits(); }
+      this.tk.size = +b.dataset.v; $('tkSize').value = this.tk.size; this.updateTicket(); this.chart.requestRender();
+    };
+    $('tfBtn').onclick = e => {
+      e.stopPropagation();
+      const m = $('tfMenu'), r = $('tfBtn').getBoundingClientRect();
+      m.classList.toggle('hidden'); m.style.left = r.left + 'px'; m.style.top = (r.bottom + 6) + 'px';
+    };
+    $('tfButtons').onclick = e => { const b = e.target.closest('[data-tf]'); if (b && this.s) { this.setTF(b.dataset.tf); $('tfMenu').classList.add('hidden'); } };
     $('btnPlay').onclick = () => this.togglePlay();
     $('btnStep').onclick = () => this.step('tf');
     $('btnStepBase').onclick = () => this.step('base');
@@ -1522,6 +1601,7 @@ const App = {
     $('skipMenu').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'jumpDate') this.jump(); });
     document.addEventListener('mousedown', e => {
       if (!e.target.closest('#skipMenu, #btnSkip')) this.toggleSkipMenu(false);
+      if (!e.target.closest('#tfMenu, #tfBtn')) $('tfMenu').classList.add('hidden');
       if (!e.target.closest('#chartMenu')) this.hideChartMenu();
     });
     $('chartMenu').onclick = e => {
@@ -1551,7 +1631,7 @@ const App = {
 
     // tiket
     const tk = this.tk;
-    const upd = () => { tk.src = null; this.updateTicket(); this.chart.requestRender(); };
+    const upd = () => { tk.src = null; tk.placed = null; this.updateTicket(); this.chart.requestRender(); };
     const show = () => { tk.preview = true; };
     $('tkBuy').onclick = () => { show(); if (tk.side !== 'buy') { tk.lock = null; tk.side = 'buy'; if (tk.type !== 'market') this.defaultEntry(); } upd(); };
     $('tkSell').onclick = () => { show(); if (tk.side !== 'sell') { tk.lock = null; tk.side = 'sell'; if (tk.type !== 'market') this.defaultEntry(); } upd(); };
@@ -1581,7 +1661,7 @@ const App = {
 
     // spodní panel
     $('tabs').onclick = e => {
-      if (e.target.closest('#btnCollapse')) { this.layout.bottomCollapsed = !this.layout.bottomCollapsed; this.applyLayout(); return; }
+      if (e.target.closest('#btnCollapse')) { this.showBottom(); return; }
       const b = e.target.closest('[data-tab]'); if (b) { this.tab = b.dataset.tab; if (this.layout.bottomCollapsed) { this.layout.bottomCollapsed = false; this.applyLayout(); } this.renderTab(); }
     };
     $('tabContent').onclick = e => {

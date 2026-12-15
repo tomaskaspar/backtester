@@ -376,11 +376,26 @@ class Chart {
           c.fillStyle = COL.bg; c.strokeStyle = '#fff'; c.lineWidth = 1.5;
           c.beginPath(); c.rect(hd.x - 4, hd.y - 4, 8, 8); c.fill(); c.stroke();
         }
+        if (sel && this.app.placeFromPosTool) {
+          // tlačítko „Zadat příkaz +“ vpravo u vstupu – převezme vstup, SL a TP do panelu příkazu
+          const bb = this.orderBtnRect(d, c);
+          c.fillStyle = this.hoverOrderBtn ? '#3d86ff' : '#1a6dff';
+          c.beginPath(); c.roundRect ? c.roundRect(bb.x, bb.y, bb.w, bb.h, 5) : c.rect(bb.x, bb.y, bb.w, bb.h); c.fill();
+          c.fillStyle = '#fff'; c.font = '600 12px Inter, system-ui, sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left';
+          c.fillText(bb.txt, bb.x + 9, bb.y + bb.h / 2 + 0.5);
+        }
         continue;
       }
       if (sel) {
-        for (const p of (d.type === 'hline' ? [] : pts)) {
-          c.fillStyle = COL.bg; c.strokeStyle = '#fff'; c.lineWidth = 1.5;
+        c.fillStyle = COL.bg; c.strokeStyle = '#fff'; c.lineWidth = 1.5;
+        if (d.type === 'rect') {
+          // rohy = kolečka, středy hran = čtverečky; každý jde táhnout zvlášť
+          for (const hd of this.rectHandles(d)) {
+            c.beginPath();
+            if (hd.k[0] === 'c') c.arc(hd.x, hd.y, 5, 0, Math.PI * 2); else c.rect(hd.x - 4, hd.y - 4, 8, 8);
+            c.fill(); c.stroke();
+          }
+        } else for (const p of (d.type === 'hline' ? [] : pts)) {
           c.beginPath(); c.arc(p.x, p.y, 5, 0, Math.PI * 2); c.fill(); c.stroke();
         }
       }
@@ -417,7 +432,8 @@ class Chart {
         continue;
       }
       const pts = d.p.map(q => ({ x: this.xOf(this.timeToIdx(q.t)), y: this.yOf(q.price) }));
-      if (d.type !== 'hline') for (let h = 0; h < pts.length; h++) if (Math.hypot(pts[h].x - x, pts[h].y - y) < 7) return { d, h };
+      if (d.type === 'rect') for (const hd of this.rectHandles(d)) if (Math.hypot(hd.x - x, hd.y - y) < 7) return { d, h: hd.k };
+      if (d.type !== 'hline' && d.type !== 'rect') for (let h = 0; h < pts.length; h++) if (Math.hypot(pts[h].x - x, pts[h].y - y) < 7) return { d, h };
       let hit = false;
       switch (d.type) {
         case 'hline': hit = Math.abs(pts[0].y - y) < 5; break;
@@ -456,6 +472,42 @@ class Chart {
     return pt;
   }
   isPos(d) { return d.type === 'long' || d.type === 'short'; }
+  /** Úchyty obdélníku: c<i><j> = roh (čas bodu i, cena bodu j), t<i> = svislá hrana, p<j> = vodorovná hrana. */
+  rectHandles(d) {
+    const x = [0, 1].map(i => this.xOf(this.timeToIdx(d.p[i].t))), y = [0, 1].map(j => this.yOf(d.p[j].price));
+    const xm = (x[0] + x[1]) / 2, ym = (y[0] + y[1]) / 2;
+    return [
+      { k: 'c00', x: x[0], y: y[0] }, { k: 'c10', x: x[1], y: y[0] }, { k: 'c01', x: x[0], y: y[1] }, { k: 'c11', x: x[1], y: y[1] },
+      { k: 't0', x: x[0], y: ym }, { k: 't1', x: x[1], y: ym }, { k: 'p0', x: xm, y: y[0] }, { k: 'p1', x: xm, y: y[1] },
+    ];
+  }
+  dragRectHandle(d, k, x, y) {
+    const pt = this.pointAt(x, y);
+    if (k[0] === 'c') { d.p[+k[1]].t = pt.t; d.p[+k[2]].price = pt.price; }
+    else if (k[0] === 't') d.p[+k[1]].t = pt.t;
+    else if (k[0] === 'p') d.p[+k[1]].price = pt.price;
+  }
+  rectCursor(d, k) {
+    if (k[0] === 't') return 'ew-resize';
+    if (k[0] === 'p') return 'ns-resize';
+    const h = this.rectHandles(d).find(q => q.k === k), o = this.rectHandles(d).find(q => q.k === 'c' + (1 - k[1]) + (1 - k[2]));
+    return (h.x - o.x) * (h.y - o.y) > 0 ? 'nwse-resize' : 'nesw-resize';
+  }
+  /** Obdélník tlačítka „Zadat příkaz +“ u vybraného Long/Short nákresu. */
+  orderBtnRect(d, c) {
+    const g = this.posGeom(d), txt = 'Zadat příkaz  +';
+    c = c || this.ctx; c.save(); c.font = '600 12px Inter, system-ui, sans-serif';
+    const w = Math.ceil(c.measureText(txt).width) + 18; c.restore();
+    const h = 22; let x = g.R + 8;
+    if (x + w > this.plotW - 4) x = Math.max(4, g.L - w - 8);
+    return { x, y: g.yE - h / 2, w, h, txt };
+  }
+  hitOrderBtn(x, y) {
+    const d = this.selected;
+    if (!d || !this.isPos(d) || !this.app.placeFromPosTool || !this.app.s.drawings.includes(d)) return null;
+    const r = this.orderBtnRect(d);
+    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h ? d : null;
+  }
   posGeom(d) {
     const x0 = this.xOf(this.timeToIdx(d.p[0].t)), x1 = this.xOf(this.timeToIdx(d.p[1].t));
     return { x0, x1, L: Math.min(x0, x1), R: Math.max(x0, x1), yE: this.yOf(d.p[0].price), yS: this.yOf(d.sl), yT: this.yOf(d.tp) };
@@ -500,6 +552,8 @@ class Chart {
       this.drag = { type: 'create' };
       return;
     }
+    const ob = this.hitOrderBtn(x, y);
+    if (ob) { this.app.placeFromPosTool(ob); this.requestRender(); return; }
     const L = this.hitLine(x, y);
     if (L) { this.drag = { type: 'line', key: L.key }; return; }
     const hd = this.hitDrawing(x, y);
@@ -539,6 +593,7 @@ class Chart {
         case 'line': this.app.onLineDrag(d.key, this.priceAt(Math.max(0, Math.min(this.plotH, y)))); break;
         case 'handle':
           if (this.isPos(d.d)) { this.dragPosHandle(d.d, d.h, x, y); this.app.onDrawingsChanged(); }
+          else if (d.d.type === 'rect') this.dragRectHandle(d.d, d.h, x, y);
           else d.d.p[d.h] = this.constrain(d.d, d.h, this.pointAt(x, y));
           break;
         case 'move': {
@@ -575,8 +630,15 @@ class Chart {
     if (x > this.plotW) cur = 'ns-resize';
     else if (y > this.plotH) cur = 'ew-resize';
     else if (this.tool === 'cursor') {
-      if (this.hitLine(x, y)) cur = 'ns-resize';
-      else if (this.hitDrawing(x, y)) cur = 'pointer';
+      const ob = !!this.hitOrderBtn(x, y);
+      if (ob !== !!this.hoverOrderBtn) { this.hoverOrderBtn = ob; this.requestRender(); }
+      if (ob) cur = 'pointer';
+      else if (this.hitLine(x, y)) cur = 'ns-resize';
+      else {
+        const hd = this.hitDrawing(x, y);
+        if (hd && hd.d.type === 'rect' && typeof hd.h === 'string') cur = this.rectCursor(hd.d, hd.h);
+        else if (hd) cur = 'pointer';
+      }
     }
     this.cv.style.cursor = cur;
   }
