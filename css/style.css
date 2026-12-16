@@ -736,3 +736,7 @@ h3.sect { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 
 .microrow { margin: 0; font-size: 13px; }
 .microgo { margin-top: 8px; width: 100%; }
+
+#drawBar .dgrip { cursor: grab; padding: 0 4px 0 2px; color: #6b7080; font-size: 13px; letter-spacing: -2px; align-self: stretch; display: flex; align-items: center; }
+#drawBar .dgrip:hover { color: #fff; }
+#drawBar.drag, #drawBar.drag .dgrip { cursor: grabbing; }

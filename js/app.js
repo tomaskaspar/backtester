@@ -1035,7 +1035,7 @@ const App = {
     if (!d) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
     const col = d.color || DRAW_COL[d.type], w = d.width || (d.type === 'fib' ? 1 : 1.5), st = d.style || 'solid';
     const names = { hline: 'Horizontála', hray: 'Horizontální paprsek', trend: 'Trendová čára', ray: 'Paprsek', rect: 'Obdélník', fib: 'Fibonacci' };
-    let h = `<span class="lbl">${names[d.type] || ''}</span>`;
+    let h = `<span class="fgrip dgrip" title="Táhni pro přesun lišty · dvojklik = zpět nahoru doprostřed">⋮⋮</span><span class="lbl">${names[d.type] || ''}</span>`;
     if (d.type !== 'fib') h += `<button data-db="pal" title="Barva"><span class="sw" style="background:${col}"></span></button>`;
     h += '<div class="dsep"></div>' + [1, 2, 3, 4].map(n => `<button data-db="w" data-v="${n}" class="${Math.round(w) === n ? 'on' : ''}" title="Tloušťka ${n} px"><span class="wl" style="height:${n}px"></span></button>`).join('');
     h += '<div class="dsep"></div>' + [['solid', 'Plná'], ['dashed', 'Čárkovaná'], ['dotted', 'Tečkovaná']].map(([k, t]) => `<button data-db="st" data-v="${k}" class="${st === k ? 'on' : ''}" title="${t}"><span class="sl" style="border-top-style:${k}"></span></button>`).join('');
@@ -1049,9 +1049,26 @@ const App = {
       <label class="pcustom">Vlastní <input type="color" id="dbColor" value="${col}"></label></div>`;
     bar.innerHTML = h;
     bar.classList.remove('hidden');
+    this.placeDrawBar();
     if (!bar._bound) {
       bar._bound = true;
-      bar.addEventListener('mousedown', e => e.stopPropagation());
+      if (this.drawPos === undefined) { try { this.drawPos = JSON.parse(localStorage.getItem('fxr.drawPos')); } catch { this.drawPos = null; } this.placeDrawBar(); }
+      bar.addEventListener('mousedown', e => {
+        e.stopPropagation();
+        if (e.button !== 0 || !e.target.closest('.dgrip')) return;
+        e.preventDefault();
+        const r = bar.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+        bar.classList.add('drag');
+        const mv = ev => this.placeDrawBar(ev.clientX - dx, ev.clientY - dy);
+        const up = () => {
+          bar.classList.remove('drag');
+          window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
+          localStorage.setItem('fxr.drawPos', JSON.stringify(this.drawPos));
+        };
+        window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+      });
+      bar.addEventListener('dblclick', e => { if (e.target.closest('.dgrip')) { this.drawPos = null; localStorage.removeItem('fxr.drawPos'); this.placeDrawBar(); } });
+      new ResizeObserver(() => this.placeDrawBar()).observe($('chartArea'));
       bar.onclick = e => {
         const b = e.target.closest('[data-db]'), d = this._dbD; if (!b || !d) return;
         const v = b.dataset.v;
@@ -1140,6 +1157,19 @@ const App = {
     this.placeFavBar();
   },
   /** Umístění lišty v grafu (x, y v px okna); bez argumentů jen udrží uloženou pozici v mezích. */
+  /** Poloha lišty nastavení kresby: vlastní (přetažená) nebo výchozí nahoře uprostřed. */
+  placeDrawBar(cx, cy) {
+    const bar = $('drawBar'), area = $('chartArea').getBoundingClientRect();
+    if (bar.classList.contains('hidden')) return;
+    if (cx == null && !this.drawPos) { bar.style.left = ''; bar.style.top = ''; bar.style.transform = ''; return; }
+    let x, y;
+    if (cx != null) { x = cx - area.left; y = cy - area.top; }
+    else { x = this.drawPos.x * area.width; y = this.drawPos.y * area.height; }
+    x = Math.max(4, Math.min(area.width - bar.offsetWidth - 4, x));
+    y = Math.max(4, Math.min(area.height - bar.offsetHeight - 4, y));
+    bar.style.transform = 'none'; bar.style.left = x + 'px'; bar.style.top = y + 'px';
+    if (cx != null) this.drawPos = { x: x / area.width, y: y / area.height };
+  },
   placeFavBar(cx, cy) {
     const bar = $('favBar'), area = $('chartArea').getBoundingClientRect();
     if (bar.classList.contains('hidden')) return;
