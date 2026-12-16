@@ -107,10 +107,7 @@ const App = {
     s.datasetId = meta.id;
     const newTo = !(s.dataTo >= meta.to);
     if (newTo) s.dataTo = meta.to; // konec dat – pro průběh session i na PC bez dat
-    if (!this.ds || this.ds.meta.id !== meta.id) {
-      const bars = await DB.getBars(meta.id);
-      this.ds = Data.build(meta, bars);
-    }
+    if (!this.ds || this.ds.meta.id !== meta.id || this.ds.meta.n !== meta.n || this.ds.meta.to !== meta.to) this.ds = await Data.load(meta);
     this.s = s;
     if (s.curTime) { const i = Data.lowerBound(this.ds.t, s.curTime); if (i < this.ds.n) s.cur = i; }
     s.cur = Math.max(0, Math.min(s.cur, this.ds.n - 1));
@@ -133,6 +130,7 @@ const App = {
     this.hideDash();
     this._savedSig = this.sessSig(s);
     if (newTo) { this._savedSig = null; this.scheduleSave(); }
+    Data.prewarm(this.ds, ['M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', ...this.tfFavs()]);
   },
 
   tfFavs() {
@@ -984,7 +982,7 @@ const App = {
       const meta = this.metaFor({ symbol: sym, startTime: this.now() }, metas);
       if (!meta) { this.ds2 = { missing: sym }; this.chart2.emptyMsg = `Pro ${sym} nejsou data – nahraj je v 🗂 Data`; this.chart2.setSource(null, -1, null, 5); return; }
       this.chart2.emptyMsg = `Načítám ${sym}…`; this.chart2.setSource(null, -1, null, 5);
-      const ds = Data.build(meta, await DB.getBars(meta.id));
+      const ds = await Data.load(meta);
       ds.sym = sym; ds.inst = getInstrument(sym);
       if (this.peerSymbol() === sym) { this.ds2 = ds; this.refreshPeer(); }
     } catch (e) { console.error(e); this.toast('Split: ' + e.message, 'bad'); }
@@ -1432,7 +1430,7 @@ const App = {
     const inst = INSTRUMENTS.find(i => i.id === nf.inst);
     if (!meta || !inst) { this.toast('Pro zvolený trh nejsou data', 'bad'); return; }
     if (!(nf.bal > 0)) { this.toast('Zadej velikost účtu', 'bad'); return; }
-    if (!this.ds || this.ds.meta.id !== meta.id) this.ds = Data.build(meta, await DB.getBars(meta.id));
+    if (!this.ds || this.ds.meta.id !== meta.id) this.ds = await Data.load(meta);
     const t = Util.fromInput(nf.start || '');
     let cur = isNaN(t) ? 0 : Data.lowerBound(this.ds.t, t);
     cur = Math.max(0, Math.min(this.ds.n - 2, cur));

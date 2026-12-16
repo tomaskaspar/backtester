@@ -54,6 +54,23 @@ const Util = {
   TZ: localStorage.getItem('fxr.tz') || 'America/New_York',
   _fmt: {}, _off: new Map(),
   /** Posun pásma v sekundách v čase t (správně i se zimním/letním časem). */
+  /**
+   * Rychlý posun New Yorku v sekundách (bez Intl): US letní čas od 2007 – 2. neděle v březnu 2:00
+   * až 1. neděle v listopadu 2:00 místního času. Dřívější data přes tzOffset.
+   */
+  _ny: [0, 0, 0],
+  nyOff(t) {
+    const c = Util._ny;
+    if (t >= c[0] && t < c[1]) return c[2]; // stejný úsek (mezi přechody letního času) jako minule
+    if (t < 1167609600) return Util.tzOffset(t, 'America/New_York');
+    const y = new Date(t * 1000).getUTCFullYear();
+    const sun = (yy, m, k) => { const d = new Date(Date.UTC(yy, m, 1)).getUTCDay(); return Date.UTC(yy, m, 1 + (7 - d) % 7 + 7 * (k - 1)) / 1000; };
+    const a = sun(y, 2, 2) + 7 * 3600, b = sun(y, 10, 1) + 6 * 3600;
+    if (t < a) { c[0] = Date.UTC(y, 0, 1) / 1000; c[1] = a; c[2] = -18000; }
+    else if (t < b) { c[0] = a; c[1] = b; c[2] = -14400; }
+    else { c[0] = b; c[1] = sun(y + 1, 2, 2) + 7 * 3600; c[2] = -18000; }
+    return c[2];
+  },
   tzOffset(t, tz = Util.TZ) {
     if (tz === 'UTC') return 0;
     const key = tz + '|' + Math.floor(t / 900);
@@ -229,6 +246,28 @@ const Data = {
   },
 
   /**
+   * Načte a připraví data z IndexedDB s mezipamětí (max. 2 trhy – hlavní graf a split).
+   * Klíč obsahuje počet barů a konec dat, takže po aktualizaci dat se vždy načtou znovu.
+   */
+  _dsCache: new Map(),
+  async load(meta) {
+    const key = meta.id + '|' + meta.n + '|' + meta.to, C = this._dsCache;
+    if (C.has(key)) { const ds = C.get(key); C.delete(key); C.set(key, ds); return ds; }
+    const ds = this.build(meta, await DB.getBars(meta.id));
+    for (const k of [...C.keys()]) if (k.startsWith(meta.id + '|')) C.delete(k);
+    C.set(key, ds);
+    while (C.size > 2) C.delete(C.keys().next().value);
+    return ds;
+  },
+  /** Na pozadí (když prohlížeč nic nedělá) předpočítá zadané timeframy, aby přepnutí bylo okamžité. */
+  prewarm(ds, ids) {
+    const q = ids.filter(id => !ds.cache[id] && this.availableTFs(ds).some(t => t.id === id));
+    const idle = window.requestIdleCallback || (f => setTimeout(f, 50));
+    const next = () => { const id = q.shift(); if (!id) return; idle(() => { this.getTF(ds, id); next(); }, { timeout: 2000 }); };
+    next();
+  },
+
+  /**
    * Doplní krátké díry v datech (chybějící minuty, kdy zdroj neměl žádný tick) plochou svíčkou
    * na ceně posledního close – jinak na M1/M5 „mizí“ svíčky a čas skáče.
    * Neplní denní pauzu (17–18 NY), víkend ani delší výpadky (> 30 barů).
@@ -236,17 +275,7 @@ const Data = {
   fillGaps(bars, base, dayStart) {
     const T = bars.t, n = T.length, MAX = 30;
     if (!base || n < 2) return bars;
-    // rychlý posun NY (US letní čas od 2007: 2. neděle v březnu – 1. neděle v listopadu, 2:00 místního)
-    const dst = {};
-    const nyOff = t => {
-      const y = new Date(t * 1000).getUTCFullYear();
-      let r = dst[y];
-      if (!r) {
-        const sun = (m, k) => { const d = new Date(Date.UTC(y, m, 1)); return Date.UTC(y, m, 1 + (7 - d.getUTCDay()) % 7 + 7 * (k - 1)) / 1000; };
-        r = dst[y] = [sun(2, 2) + 7 * 3600, sun(10, 1) + 6 * 3600];
-      }
-      return t >= r[0] && t < r[1] ? -4 * 3600 : -5 * 3600;
-    };
+    const nyOff = t => Util.nyOff(t);
     const closed = t => {
       const loc = t + nyOff(t), wd = (Math.floor(loc / 86400) + 4) % 7, m = Math.floor((loc % 86400) / 60);
       const open = dayStart * 60, brk = open - 60;
@@ -288,33 +317,42 @@ const Data = {
       res = { id, sec: tf.sec, n: ds.n, t: ds.t, o: ds.o, h: ds.h, l: ds.l, c: ds.c, start: null };
     } else {
       // H4, D1, W1 se řídí obchodním dnem (NY čas, start 18:00 / 17:00, správně i se změnou času)
-      const session = tf.sec >= 14400;
-      const NY = 'America/New_York', shift = (24 - (ds.dayStart || 18)) * 3600;
-      const st = [], T = [], O = [], H = [], L = [], C = [];
-      let cb = null;
-      for (let i = 0; i < ds.n; i++) {
-        const t = ds.t[i];
-        let b, bt;
-        if (session) {
-          const off = Util.tzOffset(t, NY), loc = t + off + shift; // posunutý NY čas: začátek obchodního dne = 00:00
-          if (id === 'W1') { const day = Math.floor(loc / 86400); b = Math.floor((day - 4) / 7); bt = (b * 7 + 4) * 86400; }
-          else { b = Math.floor(loc / tf.sec); bt = b * tf.sec; }
-          if (b !== cb) bt = bt - shift - off;
-        } else { b = Math.floor(t / tf.sec); bt = b * tf.sec; }
+      const session = tf.sec >= 14400, W = id === 'W1', sec = tf.sec;
+      const shift = (24 - (ds.dayStart || 18)) * 3600;
+      // zdroj: největší menší TF, ze kterého jde svíčka složit beze zbytku (4h z 1h, 15m z 5m…) – mnohem méně barů než M1
+      let src = null;
+      for (const x of TFS) {
+        if (x.sec >= sec || x.sec <= ds.baseSec || x.sec % ds.baseSec || sec % x.sec) continue;
+        if (session ? 3600 % x.sec : x.sec >= 14400) continue; // obchodní den se posouvá po celých hodinách
+        if (!src || x.sec > src.sec) src = x;
+      }
+      const S = src ? this.getTF(ds, src.id) : null, SS = S ? S.start : null;
+      const n = S ? S.n : ds.n, Ts = S ? S.t : ds.t;
+      // číslo svíčky pro bar i (rychle: NY posun z pravidla letního času, žádné Intl volání na bar)
+      const key = session
+        ? (t => { const loc = t + Util.nyOff(t) + shift; return W ? Math.floor((Math.floor(loc / 86400) - 4) / 7) : Math.floor(loc / sec); })
+        : (t => Math.floor(t / sec));
+      // 1. průchod: počet svíček → přesně velká typovaná pole (bez push do obřích JS polí)
+      let cnt = 0, cb = NaN;
+      for (let i = 0; i < n; i++) { const b = key(Ts[i]); if (b !== cb) { cb = b; cnt++; } }
+      const st = new Int32Array(cnt), T = new Float64Array(cnt), O = new Float64Array(cnt), H = new Float64Array(cnt), L = new Float64Array(cnt), C = new Float64Array(cnt);
+      const Os = S ? S.o : ds.o, Hs = S ? S.h : ds.h, Ls = S ? S.l : ds.l, Cs = S ? S.c : ds.c;
+      let j = -1; cb = NaN;
+      for (let i = 0; i < n; i++) {
+        const t = Ts[i], b = key(t);
         if (b !== cb) {
-          cb = b; st.push(i); T.push(bt);
-          O.push(ds.o[i]); H.push(ds.h[i]); L.push(ds.l[i]); C.push(ds.c[i]);
+          cb = b; j++; st[j] = SS ? SS[i] : i;
+          if (session) { const off = Util.nyOff(t); T[j] = (W ? (b * 7 + 4) * 86400 : b * sec) - shift - off; }
+          else T[j] = b * sec;
+          O[j] = Os[i]; H[j] = Hs[i]; L[j] = Ls[i]; C[j] = Cs[i];
         } else {
-          const j = H.length - 1;
-          if (ds.h[i] > H[j]) H[j] = ds.h[i];
-          if (ds.l[i] < L[j]) L[j] = ds.l[i];
-          C[j] = ds.c[i];
+          const h = Hs[i], l = Ls[i];
+          if (h > H[j]) H[j] = h;
+          if (l < L[j]) L[j] = l;
+          C[j] = Cs[i];
         }
       }
-      res = {
-        id, sec: tf.sec, n: T.length, start: Int32Array.from(st),
-        t: Float64Array.from(T), o: Float64Array.from(O), h: Float64Array.from(H), l: Float64Array.from(L), c: Float64Array.from(C),
-      };
+      res = { id, sec, n: cnt, start: st, t: T, o: O, h: H, l: L, c: C };
     }
     ds.cache[id] = res;
     return res;
