@@ -694,3 +694,18 @@ h3.sect { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 #chartCol > #chartArea { grid-row: 1; } #chartCol > #splitBottom { grid-row: 2; } #chartCol > #bottom { grid-row: 3; } #chartCol > #rangeBar { grid-row: 4; }
 #side .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #side .row input { width: 110px; text-align: right; }
+
+/* tlačítko Skok, vzhled grafu */
+.rb.skipbtn { padding: 5px 12px; }
+#rail .grow { flex: 1; }
+#rail { padding-bottom: 8px; }
+#colorPanel { min-width: 260px; padding: 10px; }
+.cphead { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 2px 4px 8px; }
+.cprow { display: flex; align-items: center; gap: 8px; padding: 5px 4px; font-size: 13px; cursor: pointer; }
+.cprow span { flex: 1; }
+.cprow small { color: var(--muted); font-size: 11px; }
+.cprow input[type=color] { width: 34px; height: 24px; border: 1px solid var(--line2); border-radius: 6px; background: none; padding: 1px; cursor: pointer; }
+.cprow button { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 4px; }
+.cppre { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 4px 4px; }
+.cppre button { background: #16181d; border: 1px solid var(--line2); color: #d4d7de; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.cppre button:hover { color: #fff; border-color: #3a3f4a; }

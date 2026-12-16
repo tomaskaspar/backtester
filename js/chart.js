@@ -5,6 +5,9 @@ const COL = {
   bg: '#0b0e14', grid: '#151a23', text: '#7d8799', axisLine: '#212835',
   up: '#26a69a', down: '#ef5350', cross: '#6b7280', tag: '#2a3140',
 };
+// uživatelské barvy grafu (Vzhled ⚙) – ukládají se v tomto prohlížeči
+const COL_DEF = { ...COL, wickUp: '', wickDown: '' };
+try { Object.assign(COL, JSON.parse(localStorage.getItem('fxr.colors') || '{}')); } catch { }
 const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_COL = ['#9e9e9e', '#ef5350', '#ff9800', '#4caf50', '#26a69a', '#2196f3', '#9e9e9e'];
 const DRAW_COL = { hline: '#f0b90b', hray: '#ff9800', trend: '#2962ff', ray: '#2962ff', rect: '#7e57c2', fib: '#9e9e9e' };
@@ -169,13 +172,14 @@ class Chart {
     // svíčky
     let body = Math.max(1, Math.floor(this.bw * 0.75)); if (body % 2 === 0) body--;
     for (let pass = 0; pass < 2; pass++) {
-      c.fillStyle = pass === 0 ? COL.up : COL.down;
+      const bodyCol = pass === 0 ? COL.up : COL.down, wickCol = (pass === 0 ? COL.wickUp : COL.wickDown) || bodyCol;
       for (let i = i0; i <= i1; i++) {
         const b = this.bar(i);
         if ((b.c >= b.o) !== (pass === 0)) continue;
         const x = Math.round(this.xOf(i));
         const yh = Math.round(this.yOf(b.h)), yl = Math.round(this.yOf(b.l));
-        c.fillRect(x, yh, 1, Math.max(1, yl - yh));
+        c.fillStyle = wickCol; c.fillRect(x, yh, 1, Math.max(1, yl - yh));
+        c.fillStyle = bodyCol;
         if (body > 1) {
           const yo = this.yOf(b.o), yc = this.yOf(b.c);
           const top = Math.round(Math.min(yo, yc)), bot = Math.round(Math.max(yo, yc));

@@ -306,13 +306,13 @@ const App = {
       <button class="mi" data-end="1"><span>🏁 Ukončit session teď a ukázat statistiky</span><small></small></button>`;
     menu.innerHTML = h;
   },
-  toggleSkipMenu(force) {
+  toggleSkipMenu(force, anchor) {
     const menu = $('skipMenu');
     const show = force !== undefined ? force : menu.classList.contains('hidden');
     if (show && !this.s) return;
     if (show) {
       this.renderSkipMenu();
-      const r = $('btnSkip').getBoundingClientRect();
+      const r = (anchor || $('btnSkip')).getBoundingClientRect();
       menu.classList.remove('hidden');
       menu.style.top = (r.bottom + menu.offsetHeight + 8 > window.innerHeight ? Math.max(4, r.top - menu.offsetHeight - 6) : r.bottom + 4) + 'px';
       menu.style.left = Math.max(4, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
@@ -606,6 +606,44 @@ const App = {
     const lv = this.ticketLevels(), dg = this.digits();
     this.toast(`Převzato z nákresu: ${tk.type === 'market' ? 'za trh' : tk.type.toUpperCase() + ' @ ' + lv.entry.toFixed(dg)} · SL ${lv.sl.toFixed(dg)} · TP ${lv.tp.toFixed(dg)} – potvrď „${$('tkSubmit').textContent}“`, 'info');
     $('tkSubmit').focus();
+  },
+  /* ---------- vzhled grafu: barvy svíček a pozadí ---------- */
+  COLOR_KEYS: [['bg', 'Pozadí'], ['grid', 'Mřížka'], ['up', 'Rostoucí svíčka'], ['down', 'Klesající svíčka'], ['wickUp', 'Knot rostoucí'], ['wickDown', 'Knot klesající'], ['text', 'Text os']],
+  COLOR_PRESETS: {
+    'Výchozí': {},
+    'Černé (FX Replay)': { bg: '#000000', grid: '#111317', up: '#26a69a', down: '#ef5350' },
+    'TradingView světlé': { bg: '#ffffff', grid: '#f0f3fa', text: '#131722', up: '#089981', down: '#f23645' },
+    'Modro-bílé': { bg: '#0b0e14', grid: '#151a23', up: '#e8eaed', down: '#2962ff', wickUp: '#e8eaed', wickDown: '#2962ff' },
+    'Monochrom': { bg: '#000000', grid: '#121212', up: '#ffffff', down: '#5c5c5c', wickUp: '#bdbdbd', wickDown: '#5c5c5c' },
+  },
+  saveColors() {
+    const diff = {};
+    for (const [k] of this.COLOR_KEYS) if (COL[k] !== COL_DEF[k]) diff[k] = COL[k];
+    localStorage.setItem('fxr.colors', JSON.stringify(diff));
+    this.chart.requestRender(); if (this.chart2) this.chart2.requestRender();
+  },
+  setColor(k, v) { COL[k] = v || COL_DEF[k]; this.saveColors(); this.renderColors(); },
+  applyColorPreset(name) {
+    for (const [k] of this.COLOR_KEYS) COL[k] = COL_DEF[k];
+    Object.assign(COL, this.COLOR_PRESETS[name] || {});
+    this.saveColors(); this.renderColors();
+  },
+  renderColors() {
+    const hex = v => /^#[0-9a-f]{6}$/i.test(v || '') ? v : '#000000';
+    $('colorPanel').innerHTML = `<div class="cphead">Vzhled grafu</div>` +
+      this.COLOR_KEYS.map(([k, n]) => {
+        const v = COL[k], wick = k.startsWith('wick');
+        return `<label class="cprow"><span>${n}</span>${wick && !v ? '<small>= tělo</small>' : ''}<input type="color" data-col="${k}" value="${hex(v || (k === 'wickUp' ? COL.up : COL.down))}">${wick && v ? `<button data-clear="${k}" title="Stejná barva jako tělo svíčky">✕</button>` : ''}</label>`;
+      }).join('') +
+      `<div class="cphead">Předvolby</div><div class="cppre">${Object.keys(this.COLOR_PRESETS).map(p => `<button data-preset="${p}">${p}</button>`).join('')}</div>`;
+  },
+  toggleColors() {
+    const p = $('colorPanel');
+    if (!p.classList.contains('hidden')) { p.classList.add('hidden'); return; }
+    this.renderColors(); p.classList.remove('hidden');
+    const r = $('railSettings').getBoundingClientRect();
+    p.style.left = (r.left - p.offsetWidth - 8) + 'px';
+    p.style.top = Math.max(8, r.bottom - p.offsetHeight) + 'px';
   },
   showOrderPanel(show) {
     if (!this.layout) return;
@@ -1589,7 +1627,14 @@ const App = {
     $('btnStep').onclick = () => this.step('tf');
     $('btnStepBase').onclick = () => this.step('base');
     $('speed').onchange = () => { if (this.playing) this.play(); };
-    $('btnSkip').onclick = e => { e.stopPropagation(); this.toggleSkipMenu(); };
+    $('btnSkip').onclick = e => { e.stopPropagation(); this.toggleSkipMenu(undefined, $('btnSkip')); };
+    $('btnCal').onclick = e => { e.stopPropagation(); this.toggleSkipMenu(undefined, $('btnCal')); };
+    $('railSettings').onclick = e => { e.stopPropagation(); this.toggleColors(); };
+    $('colorPanel').addEventListener('input', e => { const k = e.target.dataset.col; if (k) this.setColor(k, e.target.value); });
+    $('colorPanel').onclick = e => {
+      const p = e.target.closest('[data-preset]'); if (p) { this.applyColorPreset(p.dataset.preset); return; }
+      const c = e.target.closest('[data-clear]'); if (c) this.setColor(c.dataset.clear, '');
+    };
     $('skipMenu').onclick = e => {
       if (e.target.id === 'btnJump') return this.jump();
       const b = e.target.closest('.mi'); if (!b || b.disabled) return;
@@ -1600,7 +1645,8 @@ const App = {
     };
     $('skipMenu').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'jumpDate') this.jump(); });
     document.addEventListener('mousedown', e => {
-      if (!e.target.closest('#skipMenu, #btnSkip')) this.toggleSkipMenu(false);
+      if (!e.target.closest('#skipMenu, #btnSkip, #btnCal')) this.toggleSkipMenu(false);
+      if (!e.target.closest('#colorPanel, #railSettings')) $('colorPanel').classList.add('hidden');
       if (!e.target.closest('#tfMenu, #tfBtn')) $('tfMenu').classList.add('hidden');
       if (!e.target.closest('#chartMenu')) this.hideChartMenu();
     });

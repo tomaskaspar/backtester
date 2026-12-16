@@ -221,7 +221,57 @@ const Data = {
     const inst = getInstrument(meta.instrument || meta.symbol);
     // začátek obchodního dne v NY: futures CME 18:00, forex 17:00
     const dayStart = inst && inst.kind === 'fx' ? 17 : 18;
-    return { meta, n: bars.t.length, baseSec: meta.baseSec, dayStart, t: bars.t, o: bars.o, h: bars.h, l: bars.l, c: bars.c, cache: {} };
+    bars = this.fillGaps(bars, meta.baseSec, dayStart);
+    return { meta, n: bars.t.length, baseSec: meta.baseSec, dayStart, filled: bars.filled || 0, t: bars.t, o: bars.o, h: bars.h, l: bars.l, c: bars.c, cache: {} };
+  },
+
+  /**
+   * Doplní krátké díry v datech (chybějící minuty, kdy zdroj neměl žádný tick) plochou svíčkou
+   * na ceně posledního close – jinak na M1/M5 „mizí“ svíčky a čas skáče.
+   * Neplní denní pauzu (17–18 NY), víkend ani delší výpadky (> 30 barů).
+   */
+  fillGaps(bars, base, dayStart) {
+    const T = bars.t, n = T.length, MAX = 30;
+    if (!base || n < 2) return bars;
+    // rychlý posun NY (US letní čas od 2007: 2. neděle v březnu – 1. neděle v listopadu, 2:00 místního)
+    const dst = {};
+    const nyOff = t => {
+      const y = new Date(t * 1000).getUTCFullYear();
+      let r = dst[y];
+      if (!r) {
+        const sun = (m, k) => { const d = new Date(Date.UTC(y, m, 1)); return Date.UTC(y, m, 1 + (7 - d.getUTCDay()) % 7 + 7 * (k - 1)) / 1000; };
+        r = dst[y] = [sun(2, 2) + 7 * 3600, sun(10, 1) + 6 * 3600];
+      }
+      return t >= r[0] && t < r[1] ? -4 * 3600 : -5 * 3600;
+    };
+    const closed = t => {
+      const loc = t + nyOff(t), wd = (Math.floor(loc / 86400) + 4) % 7, m = Math.floor((loc % 86400) / 60);
+      const open = dayStart * 60, brk = open - 60;
+      if (wd === 6) return true;
+      if (wd === 5 && m >= brk) return true;
+      if (wd === 0 && m < open) return true;
+      return m >= brk && m < open;
+    };
+    let add = 0;
+    for (let i = 1; i < n; i++) {
+      const k = Math.round((T[i] - T[i - 1]) / base) - 1;
+      if (k >= 1 && k <= MAX && !closed(T[i - 1] + base) && !closed(T[i] - base)) add += k;
+    }
+    if (!add) return bars;
+    const mk = a => new a.constructor(n + add);
+    const t2 = mk(T), o2 = mk(bars.o), h2 = mk(bars.h), l2 = mk(bars.l), c2 = mk(bars.c);
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      if (i > 0) {
+        const k = Math.round((T[i] - T[i - 1]) / base) - 1;
+        if (k >= 1 && k <= MAX && !closed(T[i - 1] + base) && !closed(T[i] - base)) {
+          const pc = bars.c[i - 1];
+          for (let q = 1; q <= k; q++) { t2[j] = T[i - 1] + q * base; o2[j] = h2[j] = l2[j] = c2[j] = pc; j++; }
+        }
+      }
+      t2[j] = T[i]; o2[j] = bars.o[i]; h2[j] = bars.h[i]; l2[j] = bars.l[i]; c2[j] = bars.c[i]; j++;
+    }
+    return { t: t2, o: o2, h: h2, l: l2, c: c2, filled: add };
   },
 
   availableTFs(ds) { return TFS.filter(tf => tf.sec >= ds.baseSec && tf.sec % ds.baseSec === 0); },
