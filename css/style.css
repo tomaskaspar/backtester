@@ -733,3 +733,6 @@ h3.sect { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 #chartArea > #splitDiv { flex: none; width: 6px; background: var(--line); cursor: col-resize; transition: background var(--ease); }
 #chartArea.v > #splitDiv { width: auto; height: 6px; cursor: row-resize; }
 #chartArea > #splitDiv:hover, #chartArea > #splitDiv.drag { background: var(--blue); }
+
+.microrow { margin: 0; font-size: 13px; }
+.microgo { margin-top: 8px; width: 100%; }

@@ -164,15 +164,52 @@ const App = {
 
   digits() { const st = this.s.settings; return st.digits != null ? st.digits : Util.digits(st.pipSize); },
   isFut() { return this.s && this.s.settings.kind === 'fut'; },
-  lotStep() { return (this.s && this.s.settings.step) || 0.01; },
-  fmtLots(v) { return this.lotStep() >= 1 ? String(Math.round(v)) : v.toFixed(2); },
-  sizeWord() { return this.isFut() ? 'kontr.' : 'lotu'; },
+  /** Mikro kontrakt k e-mini (1 mikro = 1/10 velkého: MNQ 2 $/bod, MES 5 $/bod). */
+  microSym() { return this.s && ({ NQ: 'MNQ', ES: 'MES' })[this.s.symbol] || null; },
+  isMicro() { return !!(this.s && this.s.settings.micro && this.microSym()); },
+  // NQ/ES: velikost jde po 1/10 kontraktu = 1 mikro (MNQ/MES), pozice se skládá z velkých + mikro kontraktů
+  lotStep() { return this.microSym() ? 0.1 : (this.s && this.s.settings.step) || 0.01; },
+  fmtLots(v) { return this.microSym() ? this.lotsTxt(v) : this.lotStep() >= 1 ? String(Math.round(v)) : v.toFixed(2); },
+  sizeWord() { return this.microSym() ? '' : this.isFut() ? 'kontr.' : 'lotu'; },
+  /** Rozklad velikosti na velké a mikro kontrakty: 2.3 → 2 velké + 3 mikro. */
+  splitLots(v) { const tenth = Math.round(v * 10); return { big: Math.floor(tenth / 10), micro: tenth % 10 }; },
+  /** Velikost pozice s jednotkou, např. „2 NQ + 3 MNQ“, „7 MNQ“, „1 NQ“. */
+  lotsTxt(v, micro) {
+    const ms = this.microSym();
+    if (!ms) return String(+(+v).toFixed(2));
+    if (micro) return `${Math.round(v * 10)} ${ms}`;
+    const { big, micro: mi } = this.splitLots(v), parts = [];
+    if (big) parts.push(`${big} ${this.s.symbol}`);
+    if (mi) parts.push(`${mi} ${ms}`);
+    return parts.join(' + ') || `0 ${this.s.symbol}`;
+  },
+  /** Komise pozice: velké kontrakty svůj poplatek, mikro kontrakty vlastní poplatek za kus. */
+  comm(p) {
+    const ms = this.microSym();
+    if (!ms) return this.s.settings.commission * p.lots;
+    const mi = INSTRUMENTS.find(i => i.id === ms), mc = mi ? mi.commission : 1.2;
+    if (p.micro) return mc * Math.round(p.lots * 10);
+    const sp = this.splitLots(p.lots);
+    return this.s.settings.commission * sp.big + mc * sp.micro;
+  },
+  setMicro(on) {
+    if (!this.s || !this.microSym()) return;
+    const tk = this.tk, wasLots = tk.sizeMode === 'lots' ? this.ticketLots() : null;
+    this.s.settings.micro = !!on;
+    if (wasLots) tk.size = on ? Math.round(wasLots * 10) : Math.max(1, Math.round(wasLots));
+    this.applyUnits(); $('tkSize').value = tk.size;
+    this.updateTicket(); this.chart.requestRender(); this.scheduleSave();
+  },
   applyUnits() {
     const fut = this.isFut();
     for (const el of document.querySelectorAll('.unit')) el.textContent = fut ? 'body' : 'pips';
     $('tkLotsBtn').textContent = fut ? 'Kontrakty' : 'Loty';
     for (const id of ['tkSl', 'tkTp']) $(id).step = fut ? '0.25' : '0.1';
-    $('tkSize').step = this.tk.sizeMode === 'lots' ? String(this.lotStep()) : '0.1';
+    $('tkSize').step = this.tk.sizeMode === 'lots' ? (this.isMicro() ? '1' : String(this.lotStep())) : '0.1';
+    const ms = this.microSym();
+    $('tkMicroRow').classList.toggle('hidden', !ms || this.tk.sizeMode !== 'lots');
+    if (ms) { $('tkMicro').checked = this.isMicro(); $('tkMicroLbl').textContent = `Zadávat ručně v ${ms} (1/10 ${this.s.symbol})`; }
+    if (fut) $('tkLotsBtn').textContent = this.isMicro() ? ms : 'Kontrakty';
   },
   rp(p) { return +p.toFixed(this.digits()); },
   pip() { return this.s.settings.pipSize; },
@@ -395,7 +432,7 @@ const App = {
   quickOrder(side, type, price, lots) {
     const s = this.s, pip = this.pip(), tk = this.tk, dir = side === 'buy' ? 1 : -1;
     s.orders.push({
-      id: s.nextId++, side, type, price, lots, time: this.now(),
+      id: s.nextId++, side, type, price, lots, time: this.now(), micro: this.isMicro() || undefined,
       sl: tk.slOn && tk.sl > 0 ? this.rp(price - dir * tk.sl * pip) : null,
       tp: tk.tpOn && tk.tp > 0 ? this.rp(price + dir * tk.tp * pip) : null,
     });
@@ -426,7 +463,7 @@ const App = {
   },
   floating(p) {
     const exit = p.side === 'buy' ? this.bid() : this.ask();
-    return this.money(p.side, p.entry, exit, p.lots) - this.s.settings.commission * p.lots;
+    return this.money(p.side, p.entry, exit, p.lots) - this.comm(p);
   },
 
   processBar(j) {
@@ -487,20 +524,21 @@ const App = {
       openTime: this.ds.t[bar], openBar: bar,
       risk: o.sl != null ? Math.abs(this.money(o.side, o.entry, o.sl, o.lots)) : null,
     };
+    if (o.micro != null ? o.micro : this.isMicro()) p.micro = true;
     s.positions.push(p);
-    this.toast(`${why || 'Otevřeno'}: ${p.side === 'buy' ? 'BUY' : 'SELL'} ${p.lots} @ ${p.entry.toFixed(this.digits())}`, 'info');
+    this.toast(`${why || 'Otevřeno'}: ${p.side === 'buy' ? 'BUY' : 'SELL'} ${this.lotsTxt(p.lots, p.micro)} @ ${p.entry.toFixed(this.digits())}`, 'info');
     return p;
   },
 
   closePosition(p, price, bar, reason) {
     const s = this.s;
-    const pnl = this.money(p.side, p.entry, price, p.lots) - s.settings.commission * p.lots;
+    const pnl = this.money(p.side, p.entry, price, p.lots) - this.comm(p);
     s.balance += pnl;
     const move = p.side === 'buy' ? price - p.entry : p.entry - price;
     const mfe = Math.max(p.mfe || 0, move, 0), mae = Math.max(p.mae || 0, -move, 0);
     const rd = p.initSl != null ? Math.abs(p.entry - p.initSl) : 0;
     s.history.push({
-      id: p.id, side: p.side, lots: p.lots, entry: p.entry, exit: price, sl: p.initSl, tp: p.tp,
+      id: p.id, side: p.side, lots: p.lots, micro: p.micro || undefined, entry: p.entry, exit: price, sl: p.initSl, tp: p.tp,
       openTime: p.openTime, closeTime: this.ds.t[bar] + this.ds.baseSec,
       pips: move / this.pip(),
       pnl, r: p.risk ? pnl / p.risk : null, reason, balance: s.balance, note: '',
@@ -563,15 +601,28 @@ const App = {
     const tk = this.tk;
     if (tk.lock) this.ticketLevels();
     const step = this.lotStep();
-    if (tk.sizeMode === 'lots') return tk.size > 0 ? Math.max(step, Math.round(tk.size / step) * step) : null;
+    if (tk.sizeMode === 'lots') return this.lotsFromSize();
     if (!tk.slOn) return null;
     return this.lotsForSl(tk.sl);
   },
+  /** Ruční velikost: v mikro režimu se zadává počet MNQ/MES (interně 1/10 velkého kontraktu). */
+  lotsFromSize() {
+    const tk = this.tk, step = this.lotStep();
+    if (!(tk.size > 0)) return null;
+    if (this.isMicro()) return Math.max(1, Math.round(tk.size)) / 10;
+    if (this.microSym()) return Math.max(1, Math.round(tk.size));
+    return Math.max(step, Math.round(tk.size / step) * step);
+  },
   lotsForSl(slPips) {
     const tk = this.tk, step = this.lotStep();
-    if (tk.sizeMode === 'lots') return tk.size > 0 ? Math.max(step, Math.round(tk.size / step) * step) : null;
+    if (tk.sizeMode === 'lots') return this.lotsFromSize();
     if (!(slPips > 0) || !(tk.size > 0)) return null;
     const risk = this.s.balance * tk.size / 100;
+    if (this.microSym()) {
+      // nejbližší možná velikost po mikro kontraktech (min. 1 mikro), např. 2.34 NQ → 2 NQ + 3 MNQ
+      const tenth = Math.max(1, Math.round(risk / (slPips * this.s.settings.pipValue) * 10));
+      return tenth / 10;
+    }
     const lots = Math.floor(risk / (slPips * this.s.settings.pipValue) / step + 1e-9) * step;
     // ani 1 kontrakt/minimální lot se do zadaného rizika nevejde → nic (nesmí se tiše zvednout riziko)
     if (lots < step - 1e-9) return null;
@@ -727,7 +778,7 @@ const App = {
       const ref = tk.side === 'buy' ? this.ask() : this.bid(), buy = tk.side === 'buy';
       if (tk.type === 'limit' && (buy ? lv.entry >= ref : lv.entry <= ref)) { this.toast(`Limit musí být ${buy ? 'pod' : 'nad'} aktuální cenou (jinak použij Stop)`, 'bad'); return; }
       if (tk.type === 'stop' && (buy ? lv.entry <= ref : lv.entry >= ref)) { this.toast(`Stop musí být ${buy ? 'nad' : 'pod'} aktuální cenou (jinak použij Limit)`, 'bad'); return; }
-      s.orders.push({ id: s.nextId++, side: tk.side, type: tk.type, price: lv.entry, sl: lv.sl, tp: lv.tp, lots, time: this.now() });
+      s.orders.push({ id: s.nextId++, side: tk.side, type: tk.type, price: lv.entry, sl: lv.sl, tp: lv.tp, lots, time: this.now(), micro: this.isMicro() || undefined });
       this.toast(`Příkaz ${tk.side.toUpperCase()} ${tk.type.toUpperCase()} ${lots} @ ${lv.entry.toFixed(this.digits())} zadán`, 'info');
       tk.entry = null; tk.type = 'market';
     }
@@ -742,7 +793,7 @@ const App = {
     $('tkSell').classList.toggle('active', tk.side === 'sell');
     for (const b of $('tkType').children) b.classList.toggle('active', b.dataset.v === tk.type);
     for (const b of $('tkSizeMode').children) b.classList.toggle('active', b.dataset.v === tk.sizeMode);
-    $('tkSizeLbl').textContent = tk.sizeMode === 'risk' ? 'Riziko (% účtu)' : (this.isFut() ? 'Kontrakty' : 'Loty');
+    $('tkSizeLbl').textContent = tk.sizeMode === 'risk' ? 'Riziko (% účtu)' : (this.isMicro() ? 'Počet ' + this.microSym() : this.isFut() ? 'Kontrakty' : 'Loty');
     $('tkSlOn').checked = tk.slOn; $('tkTpOn').checked = tk.tpOn; $('tkPreview').checked = tk.preview;
     const setv = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
     setv('tkSl', tk.sl); setv('tkTp', tk.tp); setv('tkSize', tk.size);
@@ -774,7 +825,7 @@ const App = {
       if (risk && rew) html += `<div><span>R:R</span><b>1 : ${(rew / risk).toFixed(2)}</b></div>`;
     } else if (tk.sizeMode === 'risk' && lv.sl != null && tk.size > 0) {
       const one = Math.abs(this.money(tk.side, lv.entry, lv.sl, this.lotStep()));
-      html = `<div class="muted">Riziko ${tk.size} % (${Util.money(this.s.balance * tk.size / 100)}) nestačí ani na 1 ${this.isFut() ? 'kontrakt' : 'min. lot'} – ten by riskoval <b class="neg">${Util.money(one)}</b> (${(one / this.s.balance * 100).toFixed(2)} %). Zmenši SL, zvyš riziko, nebo zvol kontrakty ručně${this.isFut() ? ' / mikro (MNQ, MES)' : ''}.</div>`;
+      html = `<div class="muted">Riziko ${tk.size} % (${Util.money(this.s.balance * tk.size / 100)}) nestačí ani na 1 ${this.isFut() ? 'kontrakt' : 'min. lot'} – ten by riskoval <b class="neg">${Util.money(one)}</b> (${(one / this.s.balance * 100).toFixed(2)} %). Zmenši SL, zvyš riziko, nebo zvol kontrakty ručně.${this.microSym() && !this.isMicro() ? ` <button class="btn primary microgo" data-micro="1">Přepnout na ${this.microSym()}</button>` : ''}</div>`;
     } else html = `<div class="muted">${tk.sizeMode === 'risk' ? 'Nastav SL pro výpočet velikosti' : 'Zadej loty'}</div>`;
     $('tkSummary').innerHTML = html;
     for (const b of $('tkRiskChips').children) b.classList.toggle('active', tk.sizeMode === 'risk' && +b.dataset.v === +tk.size);
@@ -790,12 +841,12 @@ const App = {
     const L = [], s = this.s, d = this.digits(), pip = this.pip();
     const pips = (a, b) => (Math.abs(a - b) / pip).toFixed(1);
     for (const p of s.positions) {
-      L.push({ key: `pos:${p.id}:entry`, price: p.entry, color: p.side === 'buy' ? '#2962ff' : '#e65100', label: `#${p.id} ${p.side === 'buy' ? 'BUY' : 'SELL'} ${p.lots}   ${Util.smoney(this.floating(p))}` });
+      L.push({ key: `pos:${p.id}:entry`, price: p.entry, color: p.side === 'buy' ? '#2962ff' : '#e65100', label: `#${p.id} ${p.side === 'buy' ? 'BUY' : 'SELL'} ${this.lotsTxt(p.lots, p.micro)}   ${Util.smoney(this.floating(p))}` });
       if (p.sl != null) L.push({ key: `pos:${p.id}:sl`, price: p.sl, color: '#c62828', drag: true, label: `SL  ${Util.smoney(this.money(p.side, p.entry, p.sl, p.lots))}  (${pips(p.sl, p.entry)} ${this.isFut() ? 'b' : 'p'})` });
       if (p.tp != null) L.push({ key: `pos:${p.id}:tp`, price: p.tp, color: '#2e7d32', drag: true, label: `TP  ${Util.smoney(this.money(p.side, p.entry, p.tp, p.lots))}  (${pips(p.tp, p.entry)} ${this.isFut() ? 'b' : 'p'})` });
     }
     for (const o of s.orders) {
-      L.push({ key: `ord:${o.id}:price`, price: o.price, color: o.side === 'buy' ? '#2962ff' : '#e65100', dashed: true, drag: true, label: `#${o.id} ${o.side.toUpperCase()} ${o.type.toUpperCase()} ${o.lots}` });
+      L.push({ key: `ord:${o.id}:price`, price: o.price, color: o.side === 'buy' ? '#2962ff' : '#e65100', dashed: true, drag: true, label: `#${o.id} ${o.side.toUpperCase()} ${o.type.toUpperCase()} ${this.lotsTxt(o.lots, o.micro)}` });
       if (o.sl != null) L.push({ key: `ord:${o.id}:sl`, price: o.sl, color: '#c62828', dashed: true, drag: true, label: `SL #${o.id}  ${Util.smoney(this.money(o.side, o.price, o.sl, o.lots))}` });
       if (o.tp != null) L.push({ key: `ord:${o.id}:tp`, price: o.tp, color: '#2e7d32', dashed: true, drag: true, label: `TP #${o.id}  ${Util.smoney(this.money(o.side, o.price, o.tp, o.lots))}` });
     }
@@ -1148,7 +1199,7 @@ const App = {
           const cur = p.side === 'buy' ? this.bid() : this.ask();
           const pp = (p.side === 'buy' ? cur - p.entry : p.entry - cur) / this.pip();
           const fl = this.floating(p);
-          h += `<tr><td>${p.id}</td><td class="${p.side}">${p.side.toUpperCase()}</td><td>${p.lots}</td><td>${Util.fmtDate(p.openTime)}</td><td>${f(p.entry)}</td>
+          h += `<tr><td>${p.id}</td><td class="${p.side}">${p.side.toUpperCase()}</td><td>${this.lotsTxt(p.lots, p.micro)}</td><td>${Util.fmtDate(p.openTime)}</td><td>${f(p.entry)}</td>
             <td><input class="cell" data-pos="${p.id}" data-field="sl" value="${p.sl ?? ''}" placeholder="—"></td>
             <td><input class="cell" data-pos="${p.id}" data-field="tp" value="${p.tp ?? ''}" placeholder="—"></td>
             <td>${f(cur)}</td><td class="${cls(pp)}">${pp.toFixed(1)}</td><td class="${cls(fl)}"><b>${Util.smoney(fl)}</b></td>
@@ -1161,7 +1212,7 @@ const App = {
       else {
         h = `<table><tr><th>#</th><th>Typ</th><th>Loty</th><th>Zadáno</th><th>Cena</th><th>SL</th><th>TP</th><th></th></tr>`;
         for (const o of s.orders) {
-          h += `<tr><td>${o.id}</td><td class="${o.side}">${o.side.toUpperCase()} ${o.type.toUpperCase()}</td><td>${o.lots}</td><td>${Util.fmtDate(o.time)}</td>
+          h += `<tr><td>${o.id}</td><td class="${o.side}">${o.side.toUpperCase()} ${o.type.toUpperCase()}</td><td>${this.lotsTxt(o.lots, o.micro)}</td><td>${Util.fmtDate(o.time)}</td>
             <td><input class="cell" data-ord="${o.id}" data-field="price" value="${o.price}"></td>
             <td><input class="cell" data-ord="${o.id}" data-field="sl" value="${o.sl ?? ''}" placeholder="—"></td>
             <td><input class="cell" data-ord="${o.id}" data-field="tp" value="${o.tp ?? ''}" placeholder="—"></td>
@@ -1175,7 +1226,7 @@ const App = {
         h = `<div class="tabbar"><button class="btn" data-act="export">⬇ Export CSV</button></div>
           <table><tr><th>#</th><th>Směr</th><th>Loty</th><th>Otevřeno</th><th>Vstup</th><th>Zavřeno</th><th>Výstup</th><th>Důvod</th><th>${this.isFut() ? 'Body' : 'Pips'}</th><th>R</th><th>P/L</th><th>Zůstatek</th><th>Poznámka</th></tr>`;
         for (const x of [...s.history].reverse()) {
-          h += `<tr><td>${x.id}</td><td class="${x.side}">${x.side.toUpperCase()}</td><td>${x.lots}</td><td>${Util.fmtDate(x.openTime)}</td><td>${f(x.entry)}</td>
+          h += `<tr><td>${x.id}</td><td class="${x.side}">${x.side.toUpperCase()}</td><td>${this.lotsTxt(x.lots, x.micro)}</td><td>${Util.fmtDate(x.openTime)}</td><td>${f(x.entry)}</td>
             <td>${Util.fmtDate(x.closeTime)}</td><td>${f(x.exit)}</td><td>${esc(x.reason)}</td><td class="${cls(x.pips)}">${x.pips.toFixed(1)}</td>
             <td class="${cls(x.r)}">${x.r == null ? '—' : x.r.toFixed(2)}</td><td class="${cls(x.pnl)}"><b>${Util.smoney(x.pnl)}</b></td><td>${Util.money(x.balance)}</td>
             <td><input class="cell note" data-hist="${x.id}" value="${esc(x.note || '')}" placeholder="…"></td></tr>`;
@@ -1771,7 +1822,7 @@ const App = {
     $('tkSizeMode').onclick = e => {
       const b = e.target.closest('[data-v]'); if (!b || !this.s || tk.sizeMode === b.dataset.v) return;
       const lots = this.ticketLots();
-      tk.sizeMode = b.dataset.v; tk.size = tk.sizeMode === 'lots' ? (lots || this.lotStep()) : 1;
+      tk.sizeMode = b.dataset.v; tk.size = tk.sizeMode === 'lots' ? (this.isMicro() ? Math.round((lots || 0.1) * 10) : (lots || this.lotStep())) : 1;
       this.applyUnits();
       $('tkSize').value = tk.size; upd();
     };
@@ -1783,6 +1834,8 @@ const App = {
     $('tkTpOn').onchange = e => { tk.tpOn = e.target.checked; upd(); };
     $('tkPreview').onchange = e => { tk.preview = e.target.checked; upd(); };
     $('tkSubmit').onclick = () => this.submitTicket();
+    $('tkMicro').onchange = e => this.setMicro(e.target.checked);
+    $('tkSummary').onclick = e => { if (e.target.closest('[data-micro]')) this.setMicro(true); };
     $('tkSrc').onclick = e => { if (e.target.closest('.unlock')) { this.unlockLevels(); this.updateTicket(); this.chart.requestRender(); } };
     $('btnCloseAll').onclick = () => { if (this.s && this.s.positions.length && confirm('Zavřít všechny pozice za trh?')) this.closeAll(); };
 

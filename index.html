@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="css/style.css?v=34">
+<link rel="stylesheet" href="css/style.css?v=35">
 </head>
 <body>
 <div id="app">
@@ -82,6 +82,7 @@
           <button id="tkBuy" class="buy active"><span>Koupit</span><b id="tkAsk">—</b></button>
         </div>
         <div class="olbl">Velikost pozice</div>
+        <label class="chk microrow hidden" id="tkMicroRow"><input type="checkbox" id="tkMicro"> <span id="tkMicroLbl">Mikro kontrakty</span></label>
         <div class="seg small" id="tkSizeMode"><button data-v="risk" class="active">Riziko %</button><button data-v="lots" id="tkLotsBtn">Loty</button></div>
         <div class="chips5" id="tkRiskChips"><button data-v="0.5">0.5%</button><button data-v="1">1%</button><button data-v="2">2%</button><button data-v="3">3%</button><button data-v="5">5%</button></div>
         <div class="row"><label id="tkSizeLbl">Riziko (% účtu)</label><input id="tkSize" type="number" step="0.1" min="0" value="1"></div>
@@ -150,14 +151,14 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="js/firebase-config.js?v=34"></script>
-<script src="js/data.js?v=34"></script>
-<script src="js/chart.js?v=34"></script>
-<script src="js/app.js?v=34"></script>
-<script src="js/stats.js?v=34"></script>
-<script src="js/charts.js?v=34"></script>
-<script src="js/dashboard.js?v=34"></script>
-<script src="js/cloud.js?v=34"></script>
+<script src="js/firebase-config.js?v=35"></script>
+<script src="js/data.js?v=35"></script>
+<script src="js/chart.js?v=35"></script>
+<script src="js/app.js?v=35"></script>
+<script src="js/stats.js?v=35"></script>
+<script src="js/charts.js?v=35"></script>
+<script src="js/dashboard.js?v=35"></script>
+<script src="js/cloud.js?v=35"></script>
 <script>App.init();</script>
 </body>
 </html>
