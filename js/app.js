@@ -889,6 +889,7 @@ const App = {
   },
   /* ---------- poměr velikosti grafů ve splitu ---------- */
   applySplitRatio() {
+    if (!this.split) { $('chartWrap').style.flex = '1 1 0'; $('chartWrap2').style.flex = ''; return; } // jeden graf = celá plocha
     const r = Math.max(0.15, Math.min(0.85, +localStorage.getItem('fxr.splitRatio') || 0.5));
     $('chartWrap').style.flex = `${r} 1 0`; $('chartWrap2').style.flex = `${1 - r} 1 0`;
   },
@@ -911,6 +912,7 @@ const App = {
     const on = !!this.split;
     $('chartWrap2').classList.toggle('hidden', !on);
     $('splitDiv').classList.toggle('hidden', !on);
+    this.applySplitRatio();
     $('chartArea').classList.toggle('v', this.split === 'v');
     $('btnSplit').classList.toggle('active', on);
     this.chart.peer = on ? this.chart2 : null;
