@@ -20,6 +20,8 @@ const App = {
     this.chart = new Chart($('chartWrap'), this);
     this.initSplit();
     this.initFavs();
+    this.initSplitDiv();
+    this.setMagnet(localStorage.getItem('fxr.magnet') || '');
     this.bindUI();
     this.bindDash();
     this.startTimeTracking();
@@ -133,16 +135,29 @@ const App = {
     if (newTo) { this._savedSig = null; this.scheduleSave(); }
   },
 
+  tfFavs() {
+    try { const v = JSON.parse(localStorage.getItem('fxr.tfFavs')); if (Array.isArray(v)) return v; } catch { }
+    return ['M1', 'M5', 'M15', 'H1', 'H4', 'D1'];
+  },
   buildTfButtons() {
-    const tfs = Data.availableTFs(this.ds);
-    $('tfButtons').innerHTML = tfs.map(t => `<button data-tf="${t.id}">${t.id}</button>`).join('');
+    const tfs = this.ds ? Data.availableTFs(this.ds) : TFS, favs = this.tfFavs(), cur = this.s && this.s.tf;
+    const shown = tfs.filter(t => favs.includes(t.id) || t.id === cur);
+    $('tfFav').innerHTML = shown.map(t => `<button data-tf="${t.id}" class="${t.id === cur ? 'active' : ''}${favs.includes(t.id) ? '' : ' tmp'}">${t.label}</button>`).join('');
+    $('tfButtons').innerHTML = tfs.map(t => `<button data-tf="${t.id}" class="${t.id === cur ? 'active' : ''}"><span>${t.label}</span><i data-fav="${t.id}" class="${favs.includes(t.id) ? 'on' : ''}" title="Oblíbený – zobrazit v liště">${favs.includes(t.id) ? '★' : '☆'}</i></button>`).join('');
+  },
+  toggleTfFav(id) {
+    let f = this.tfFavs();
+    f = f.includes(id) ? f.filter(x => x !== id) : [...f, id];
+    f.sort((a, b) => TFS.findIndex(t => t.id === a) - TFS.findIndex(t => t.id === b));
+    localStorage.setItem('fxr.tfFavs', JSON.stringify(f));
+    this.buildTfButtons();
   },
 
   setTF(id) {
     this.tfd = Data.getTF(this.ds, id);
     this.s.tf = id;
-    for (const b of $('tfButtons').children) b.classList.toggle('active', b.dataset.tf === id);
-    $('tfBtn').textContent = id;
+    this.stepTf = id; this.updateStepLbl();
+    this.buildTfButtons();
     this.refresh();
     this.scheduleSave();
   },
@@ -183,6 +198,7 @@ const App = {
   },
 
   /* ---------- replay ---------- */
+  updateStepLbl() { const l = $('stepTfLbl'); if (l) l.textContent = tfLabel(this.stepTf || (this.s && this.s.tf) || 'M1'); },
   step(mode) {
     const ds = this.ds, s = this.s;
     if (!s) return;
@@ -191,7 +207,8 @@ const App = {
     let target;
     if (mode === 'base') target = s.cur + 1;
     else {
-      const tf = this.tfd, k = Data.bucketIndex(tf, s.cur), end = Data.bucketEnd(ds, tf, k);
+      const sid = this.stepTf && Data.availableTFs(ds).some(t => t.id === this.stepTf) ? this.stepTf : s.tf;
+      const tf = sid === s.tf ? this.tfd : Data.getTF(ds, sid), k = Data.bucketIndex(tf, s.cur), end = Data.bucketEnd(ds, tf, k);
       target = s.cur < end ? end : Data.bucketEnd(ds, tf, k + 1);
     }
     this.advanceTo(target);
@@ -556,7 +573,9 @@ const App = {
     if (!(slPips > 0) || !(tk.size > 0)) return null;
     const risk = this.s.balance * tk.size / 100;
     const lots = Math.floor(risk / (slPips * this.s.settings.pipValue) / step + 1e-9) * step;
-    return +Math.max(step, lots).toFixed(2);
+    // ani 1 kontrakt/minimální lot se do zadaného rizika nevejde → nic (nesmí se tiše zvednout riziko)
+    if (lots < step - 1e-9) return null;
+    return +lots.toFixed(2);
   },
   roundPips(v) { const q = this.isFut() ? 4 : 10; return Math.round(v * q) / q; },
 
@@ -570,7 +589,7 @@ const App = {
     return {
       tp: `Cíl: ${tpP} ${u}${winM != null ? ' · +' + Util.money(winM) : ''}`,
       sl: `Stop: ${slP} ${u}${lossM != null ? ' · −' + Util.money(lossM) : ''}`,
-      mid: `${d.type.toUpperCase()}${lots ? ' · ' + this.fmtLots(lots) + ' ' + this.sizeWord() : ''} · R:R ${slP ? (tpP / slP).toFixed(2) : '—'}`,
+      mid: `${d.type.toUpperCase()}${lots ? ' · ' + this.fmtLots(lots) + ' ' + this.sizeWord() : (this.tk.sizeMode === 'risk' ? ' · riziko nestačí na 1 ' + this.sizeWord() : '')} · R:R ${slP ? (tpP / slP).toFixed(2) : '—'}`,
     };
   },
   /** Převezme hodnoty z nakresleného Long/Short do tiketu. */
@@ -697,7 +716,7 @@ const App = {
     if (!this.s) return;
     const s = this.s, tk = this.tk;
     const lv = this.ticketLevels(), lots = this.ticketLots();
-    if (!lots) { this.toast(tk.sizeMode === 'risk' ? 'Pro velikost podle rizika nastav stop loss' : 'Zadej velikost v lotech', 'bad'); return; }
+    if (!lots) { this.toast(tk.sizeMode === 'risk' ? (tk.slOn && tk.sl > 0 ? `Při riziku ${tk.size} % se nevejde ani 1 ${this.isFut() ? 'kontrakt' : 'lot'} – zmenši SL nebo zvyš riziko` : 'Pro velikost podle rizika nastav stop loss') : 'Zadej velikost v lotech', 'bad'); return; }
     const up = tk.side === 'buy';
     if (lv.sl != null && (up ? lv.sl >= lv.entry : lv.sl <= lv.entry)) { this.toast(`Stop loss musí být ${up ? 'pod' : 'nad'} vstupem – cena už je za ním`, 'bad'); return; }
     if (lv.tp != null && (up ? lv.tp <= lv.entry : lv.tp >= lv.entry)) { this.toast(`Take profit musí být ${up ? 'nad' : 'pod'} vstupem – cena už je za ním`, 'bad'); return; }
@@ -753,6 +772,9 @@ const App = {
       if (risk != null) html += `<div><span>Riziko</span><b class="neg">${Util.money(risk)} (${(risk / this.s.balance * 100).toFixed(2)} %)</b></div>`;
       if (rew != null) html += `<div><span>Zisk při TP</span><b class="pos">${Util.money(rew)}</b></div>`;
       if (risk && rew) html += `<div><span>R:R</span><b>1 : ${(rew / risk).toFixed(2)}</b></div>`;
+    } else if (tk.sizeMode === 'risk' && lv.sl != null && tk.size > 0) {
+      const one = Math.abs(this.money(tk.side, lv.entry, lv.sl, this.lotStep()));
+      html = `<div class="muted">Riziko ${tk.size} % (${Util.money(this.s.balance * tk.size / 100)}) nestačí ani na 1 ${this.isFut() ? 'kontrakt' : 'min. lot'} – ten by riskoval <b class="neg">${Util.money(one)}</b> (${(one / this.s.balance * 100).toFixed(2)} %). Zmenši SL, zvyš riziko, nebo zvol kontrakty ručně${this.isFut() ? ' / mikro (MNQ, MES)' : ''}.</div>`;
     } else html = `<div class="muted">${tk.sizeMode === 'risk' ? 'Nastav SL pro výpočet velikosti' : 'Zadej loty'}</div>`;
     $('tkSummary').innerHTML = html;
     for (const b of $('tkRiskChips').children) b.classList.toggle('active', tk.sizeMode === 'risk' && +b.dataset.v === +tk.size);
@@ -839,9 +861,56 @@ const App = {
     const pairs = { NQ: 'ES', ES: 'NQ', MNQ: 'MES', MES: 'MNQ', YM: 'ES', RTY: 'ES' };
     return pairs[this.s.symbol] || (this.s.symbol === 'ES' ? 'NQ' : 'ES');
   },
+  /* ---------- magnet ---------- */
+  setMagnet(m) {
+    this.chart.magnet = m || false; localStorage.setItem('fxr.magnet', m || '');
+    const b = $('btnMagnet'); b.classList.toggle('active', !!m); b.classList.toggle('strong', m === 'strong');
+    b.textContent = m === 'strong' ? '🧲' : '🧲'; b.dataset.m = m || '';
+    this.chart.requestRender();
+  },
+  magnetItems() {
+    const m = this.chart.magnet || '';
+    return [
+      [m === '' ? '●' : '', 'Magnet vypnutý', '', () => this.setMagnet('')],
+      [m === 'weak' ? '●' : '', 'Slabý magnet – přichytí k OHLC jen v blízkosti', '', () => this.setMagnet('weak')],
+      [m === 'strong' ? '●' : '', 'Silný magnet – vždy k nejbližší OHLC úrovni', '', () => this.setMagnet('strong')],
+    ];
+  },
+  /* ---------- styl kreseb: poslední nastavený styl se použije u dalšího nákresu stejného typu ---------- */
+  drawDefaults(type) {
+    if (!this._dstyle) { try { this._dstyle = JSON.parse(localStorage.getItem('fxr.drawStyle') || '{}'); } catch { this._dstyle = {}; } }
+    return { ...(this._dstyle[type] || {}) };
+  },
+  rememberStyle(d) {
+    this.drawDefaults(d.type);
+    const st = {}; if (d.color) st.color = d.color; if (d.width) st.width = d.width; if (d.style) st.style = d.style;
+    this._dstyle[d.type] = st;
+    localStorage.setItem('fxr.drawStyle', JSON.stringify(this._dstyle));
+  },
+  /* ---------- poměr velikosti grafů ve splitu ---------- */
+  applySplitRatio() {
+    const r = Math.max(0.15, Math.min(0.85, +localStorage.getItem('fxr.splitRatio') || 0.5));
+    $('chartWrap').style.flex = `${r} 1 0`; $('chartWrap2').style.flex = `${1 - r} 1 0`;
+  },
+  initSplitDiv() {
+    const div = $('splitDiv');
+    div.addEventListener('mousedown', e => {
+      e.preventDefault(); div.classList.add('drag'); document.body.classList.add('resizing');
+      const mv = ev => {
+        const a = $('chartArea').getBoundingClientRect(), v = this.split === 'v';
+        const r = v ? (ev.clientY - a.top) / a.height : (ev.clientX - a.left) / a.width;
+        localStorage.setItem('fxr.splitRatio', Math.max(0.15, Math.min(0.85, r)).toFixed(3)); this.applySplitRatio();
+      };
+      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); div.classList.remove('drag'); document.body.classList.remove('resizing'); };
+      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+    });
+    div.addEventListener('dblclick', () => { localStorage.setItem('fxr.splitRatio', '0.5'); this.applySplitRatio(); });
+    this.applySplitRatio();
+  },
   applySplitLayout() {
     const on = !!this.split;
     $('chartWrap2').classList.toggle('hidden', !on);
+    $('splitDiv').classList.toggle('hidden', !on);
     $('chartArea').classList.toggle('v', this.split === 'v');
     $('btnSplit').classList.toggle('active', on);
     this.chart.peer = on ? this.chart2 : null;
@@ -937,9 +1006,9 @@ const App = {
         const v = b.dataset.v;
         switch (b.dataset.db) {
           case 'pal': $('drawPal').classList.toggle('hidden'); return;
-          case 'col': d.color = v; break;
-          case 'w': d.width = +v; break;
-          case 'st': d.style = v; break;
+          case 'col': d.color = v; this.rememberStyle(d); break;
+          case 'w': d.width = +v; this.rememberStyle(d); break;
+          case 'st': d.style = v; this.rememberStyle(d); break;
           case 'now': this.setDrawPrice(d, this.bid()); break;
           case 'del': this.chart.deleteSelected(); return;
         }
@@ -1622,7 +1691,17 @@ const App = {
       const m = $('tfMenu'), r = $('tfBtn').getBoundingClientRect();
       m.classList.toggle('hidden'); m.style.left = r.left + 'px'; m.style.top = (r.bottom + 6) + 'px';
     };
-    $('tfButtons').onclick = e => { const b = e.target.closest('[data-tf]'); if (b && this.s) { this.setTF(b.dataset.tf); $('tfMenu').classList.add('hidden'); } };
+    $('tfButtons').onclick = e => {
+      const f = e.target.closest('[data-fav]'); if (f) { e.stopPropagation(); this.toggleTfFav(f.dataset.fav); return; }
+      const b = e.target.closest('[data-tf]'); if (b && this.s) { this.setTF(b.dataset.tf); $('tfMenu').classList.add('hidden'); }
+    };
+    $('tfFav').onclick = e => { const b = e.target.closest('[data-tf]'); if (b && this.s) this.setTF(b.dataset.tf); };
+    $('btnStepTf').onclick = e => {
+      e.stopPropagation(); if (!this.s) return;
+      const r = $('btnStepTf').getBoundingClientRect(), cur = this.stepTf || this.s.tf;
+      const items = Data.availableTFs(this.ds).map(t => [t.id === cur ? '●' : '', `Skákat po svíčkách ${t.label}${t.id === this.s.tf ? ' (TF grafu)' : ''}`, '', () => { this.stepTf = t.id; this.updateStepLbl(); }]);
+      setTimeout(() => { this.showMenu(items, r.left, r.top - 10); const m = $('chartMenu'); m.style.top = Math.max(4, r.top - m.offsetHeight - 6) + 'px'; }, 0);
+    };
     $('btnPlay').onclick = () => this.togglePlay();
     $('btnStep').onclick = () => this.step('tf');
     $('btnStepBase').onclick = () => this.step('base');
@@ -1667,7 +1746,7 @@ const App = {
         if (e.clientX > r.right - 14 && e.clientY < r.top + 14) { this.toggleFav(b.dataset.tool); return; }
         this.chart.setTool(b.dataset.tool);
       }
-      else if (b.id === 'btnMagnet') { this.chart.magnet = !this.chart.magnet; b.classList.toggle('active', this.chart.magnet); }
+      else if (b.id === 'btnMagnet') { const r = b.getBoundingClientRect(); setTimeout(() => this.showMenu(this.magnetItems(), r.right + 6, r.top), 0); }
       else if (b.id === 'btnClearDrawings') { if (this.s && this.s.drawings.length && confirm('Smazat všechny kresby?')) { this.s.drawings = []; this.chart.selected = null; this.onDrawingsChanged(); } }
       else if (b.id === 'btnAutoScale') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
       else if (b.id === 'btnResetView') this.chart.resetView();
@@ -1776,8 +1855,8 @@ const App = {
       else if (e.ctrlKey || e.altKey || e.metaKey) return;
       else if (tools[e.key.toLowerCase()]) this.chart.setTool(tools[e.key.toLowerCase()]);
       else if (e.key.toLowerCase() === 'a') { this.chart.auto = true; this.onAutoChanged(); this.chart.requestRender(); }
-      else if (e.key.toLowerCase() === 'm') $('btnMagnet').click();
-      else if (/^[1-8]$/.test(e.key)) { const b = $('tfButtons').children[+e.key - 1]; if (b) this.setTF(b.dataset.tf); }
+      else if (e.key.toLowerCase() === 'm') { const m = this.chart.magnet; this.setMagnet(!m ? 'weak' : m === 'weak' ? 'strong' : ''); this.toast('Magnet: ' + ({ '': 'vypnuto', weak: 'slabý', strong: 'silný' })[this.chart.magnet || '']); }
+      else if (/^[1-9]$/.test(e.key)) { const b = $('tfFav').children[+e.key - 1]; if (b) this.setTF(b.dataset.tf); }
     });
     // tlačítka po kliknutí ztratí fokus (aby mezerník nespouštěl poslední kliknuté tlačítko)
     document.addEventListener('mouseup', () => { const a = document.activeElement; if (a && a.tagName === 'BUTTON') a.blur(); });

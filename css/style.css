@@ -709,3 +709,27 @@ h3.sect { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 .cppre { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 4px 4px; }
 .cppre button { background: #16181d; border: 1px solid var(--line2); color: #d4d7de; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
 .cppre button:hover { color: #fff; border-color: #3a3f4a; }
+
+/* oblíbené timeframy v liště */
+.tfbar { display: flex; gap: 2px; }
+.tfbar button { background: none; border: 0; color: #b8bcc6; font-weight: 600; font-size: 13px; border-radius: 8px; padding: 5px 8px; cursor: pointer; }
+.tfbar button:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+.tfbar button.active { background: #22252c; color: #fff; }
+.tfbar button.tmp { font-style: italic; }
+.tfmore { background: none; border: 0; color: #b8bcc6; cursor: pointer; border-radius: 8px; padding: 5px 7px; font-size: 12px; }
+.tfmore:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+.tfmenu .tfs button { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.tfmenu .tfs button i { font-style: normal; color: #6b7080; padding: 0 2px; }
+.tfmenu .tfs button i:hover, .tfmenu .tfs button i.on { color: #f0b90b; }
+/* skok o svíčku zvoleného TF */
+.stepgrp { display: flex; }
+.stepgrp #btnStep { border-radius: 999px 0 0 999px; padding-right: 8px; }
+.stepgrp #btnStep b { color: #7fb0ff; }
+.stepgrp #btnStepTf { border-radius: 0 999px 999px 0; padding: 4px 9px 4px 6px; border-left: 1px solid #000; }
+/* magnet */
+#btnMagnet.strong { background: #5c1f2a !important; }
+/* dělič grafů ve splitu */
+#chartArea { gap: 0; }
+#chartArea > #splitDiv { flex: none; width: 6px; background: var(--line); cursor: col-resize; transition: background var(--ease); }
+#chartArea.v > #splitDiv { width: auto; height: 6px; cursor: row-resize; }
+#chartArea > #splitDiv:hover, #chartArea > #splitDiv.drag { background: var(--blue); }

@@ -2,9 +2,12 @@
 /* ===== Timeframy, pomocné funkce, načítání CSV, IndexedDB ===== */
 
 const TFS = [
-  { id: 'M1', sec: 60 }, { id: 'M5', sec: 300 }, { id: 'M15', sec: 900 }, { id: 'M30', sec: 1800 },
-  { id: 'H1', sec: 3600 }, { id: 'H4', sec: 14400 }, { id: 'D1', sec: 86400 }, { id: 'W1', sec: 604800 },
+  { id: 'M1', sec: 60, label: '1m' }, { id: 'M2', sec: 120, label: '2m' }, { id: 'M3', sec: 180, label: '3m' }, { id: 'M4', sec: 240, label: '4m' },
+  { id: 'M5', sec: 300, label: '5m' }, { id: 'M15', sec: 900, label: '15m' }, { id: 'M30', sec: 1800, label: '30m' },
+  { id: 'H1', sec: 3600, label: '1h' }, { id: 'H2', sec: 7200, label: '2h' }, { id: 'H4', sec: 14400, label: '4h' },
+  { id: 'D1', sec: 86400, label: 'D' }, { id: 'W1', sec: 604800, label: 'W' },
 ];
+const tfLabel = id => { const t = TFS.find(x => x.id === id); return t ? t.label : id; };
 /**
  * Předvolby instrumentů – vše se nastaví automaticky podle zvoleného trhu.
  * pip = jednotka pro SL/TP (u futures 1 bod), pipValue = $ za 1 pip na 1 lot/kontrakt,

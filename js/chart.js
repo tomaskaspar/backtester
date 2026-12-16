@@ -462,7 +462,9 @@ class Chart {
       const i = Math.round(idx);
       if (i >= 0 && i <= this.k) {
         idx = i;
-        const b = this.bar(i); let best = price, bd = 40;
+        // slabý magnet jen v blízkosti (14 px), silný vždy na nejbližší OHLC
+        const strong = this.ctrl || this.magnet === 'strong';
+        const b = this.bar(i); let best = price, bd = strong ? Infinity : 14;
         for (const v of [b.o, b.h, b.l, b.c]) { const dd = Math.abs(this.yOf(v) - y); if (dd < bd) { bd = dd; best = v; } }
         price = best;
       }
@@ -552,7 +554,7 @@ class Chart {
         this.addDrawing({ type: this.tool, p: [pt, { t: t1, price: pt.price }], sl: pt.price - dir * r, tp: pt.price + dir * r * 2 });
         this.setTool('cursor'); return;
       }
-      this.creating = { d: { type: this.tool, p: [pt, { ...pt }] }, x0: x, y0: y };
+      this.creating = { d: { type: this.tool, p: [pt, { ...pt }], ...(this.app.drawDefaults ? this.app.drawDefaults(this.tool) : {}) }, x0: x, y0: y };
       this.drag = { type: 'create' };
       return;
     }
@@ -677,6 +679,7 @@ class Chart {
     this.addDrawing(d); this.setTool('cursor');
   }
   addDrawing(d) {
+    if (this.app.drawDefaults) Object.assign(d, this.app.drawDefaults(d.type));
     d.id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     this.app.s.drawings.push(d); this.selected = d; this.app.onDrawingsChanged();
   }

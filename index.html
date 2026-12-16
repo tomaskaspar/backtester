@@ -6,15 +6,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="css/style.css?v=32">
+<link rel="stylesheet" href="css/style.css?v=33">
 </head>
 <body>
 <div id="app">
   <header id="topbar">
     <button id="btnSessions" class="tb ico" title="Zpět na přehled, session a statistiky">←</button>
     <div class="symbox"><b id="symLabel">—</b><small id="sessName"></small></div>
+    <div class="tfbar" id="tfFav" title="Oblíbené timeframy (klávesy 1–9)"></div>
     <div class="tfwrap">
-      <button id="tfBtn" class="tfpill" title="Timeframe (klávesy 1–8)">—</button>
+      <button id="tfBtn" class="tfmore" title="Všechny timeframy – hvězdičkou je přidáš do lišty">▾</button>
       <div id="tfMenu" class="tfmenu hidden"><div class="tfs" id="tfButtons"></div></div>
     </div>
     <div class="tbsep"></div>
@@ -36,7 +37,7 @@
       <button data-tool="long" class="tl-long" title="Long pozice (L)">▲</button>
       <button data-tool="short" class="tl-short" title="Short pozice (S)">▼</button>
       <div class="tsep"></div>
-      <button id="btnMagnet" title="Magnet – přichytávání k OHLC (M)">🧲</button>
+      <button id="btnMagnet" title="Magnet: vypnuto / slabý / silný (M) – Ctrl = dočasně silný">🧲</button>
       <button id="btnResetView" title="Reset pohledu">⟲</button>
       <button id="btnClearDrawings" title="Smazat všechny kresby">🗑</button>
       <div class="tsep"></div>
@@ -44,7 +45,7 @@
     </nav>
 
     <div id="chartCol">
-      <div id="chartArea"><div id="chartWrap"></div><div id="chartWrap2" class="hidden"></div>
+      <div id="chartArea"><div id="chartWrap"></div><div id="splitDiv" class="hidden" title="Táhni pro změnu poměru grafů · dvojklik = půl na půl"></div><div id="chartWrap2" class="hidden"></div>
         <div id="drawBar" class="hidden"></div>
         <div id="favBar" class="hidden"><span class="fgrip" title="Táhni pro přesun lišty">⋮⋮</span><div id="favBtns"></div></div></div>
       <div class="hsplit" id="splitBottom" title="Táhni pro změnu výšky · dvojklik = skrýt"></div>
@@ -124,8 +125,8 @@
     <div class="rctl">
       <div id="progressBar" title="Průběh session"><div id="progress"></div></div>
       <button id="btnPlay" class="rb ico big" title="Přehrát / pauza (mezerník)">▶</button>
-      <button id="btnStep" class="rb ico" title="Další svíčka aktuálního TF (→)">⏭</button>
-      <button id="btnStepBase" class="rb" title="Posun o 1 základní bar, např. M1 (Shift + →)">+1 bar</button>
+      <button id="btnStepBase" class="rb" title="Posun o 1 minutu (1 základní bar) · Shift + →">+1m</button>
+      <div class="stepgrp"><button id="btnStep" class="rb" title="Posun o 1 svíčku zvoleného TF (→) – automaticky podle TF grafu">⏭ +1 <b id="stepTfLbl">15m</b></button><button id="btnStepTf" class="rb" title="Zvolit, o jakou svíčku se skáče">▾</button></div>
       <button id="btnSkip" class="rb skipbtn" title="Přeskočit na začátek seance (Asie / Londýn / New York…), další den nebo datum – příkazy se cestou normálně vyhodnocují">⏩ Skok ▾</button>
       <select id="speed" title="Rychlost přehrávání">
         <option value="0.5">0.5×/s</option><option value="1">1×/s</option><option value="2" selected>2×/s</option>
@@ -149,14 +150,14 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="js/firebase-config.js?v=32"></script>
-<script src="js/data.js?v=32"></script>
-<script src="js/chart.js?v=32"></script>
-<script src="js/app.js?v=32"></script>
-<script src="js/stats.js?v=32"></script>
-<script src="js/charts.js?v=32"></script>
-<script src="js/dashboard.js?v=32"></script>
-<script src="js/cloud.js?v=32"></script>
+<script src="js/firebase-config.js?v=33"></script>
+<script src="js/data.js?v=33"></script>
+<script src="js/chart.js?v=33"></script>
+<script src="js/app.js?v=33"></script>
+<script src="js/stats.js?v=33"></script>
+<script src="js/charts.js?v=33"></script>
+<script src="js/dashboard.js?v=33"></script>
+<script src="js/cloud.js?v=33"></script>
 <script>App.init();</script>
 </body>
 </html>
